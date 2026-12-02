@@ -25,13 +25,20 @@ CREATE TABLE IF NOT EXISTS reset_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, ve
 CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, display_name TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS user_states (user_id INTEGER NOT NULL REFERENCES users(id), item_type TEXT NOT NULL, item_id INTEGER NOT NULL, state TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, item_type, item_id));
 CREATE TABLE IF NOT EXISTS vendor_follows (user_id INTEGER NOT NULL REFERENCES users(id), vendor_id TEXT NOT NULL REFERENCES vendors(id), PRIMARY KEY (user_id, vendor_id));
-CREATE TABLE IF NOT EXISTS scan_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', vendors_done INTEGER NOT NULL DEFAULT 0, vendors_total INTEGER NOT NULL DEFAULT 0, deals_new INTEGER NOT NULL DEFAULT 0, deals_updated INTEGER NOT NULL DEFAULT 0, news_new INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL DEFAULT (datetime('now')), finished_at TEXT, error TEXT);
+CREATE TABLE IF NOT EXISTS scan_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', vendors_done INTEGER NOT NULL DEFAULT 0, vendors_total INTEGER NOT NULL DEFAULT 0, deals_new INTEGER NOT NULL DEFAULT 0, deals_updated INTEGER NOT NULL DEFAULT 0, news_new INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL DEFAULT (datetime('now')), finished_at TEXT, error TEXT, step_claimed_at TEXT);
 `;
 
 let schemaReady: Promise<void> | null = null;
 function ensureSchema(env: Env): Promise<void> {
   if (!schemaReady) {
-    schemaReady = env.DB.exec(SCHEMA_SQL).then(() => undefined);
+    schemaReady = (async () => {
+      await env.DB.exec(SCHEMA_SQL);
+      // 旧库迁移：补 step_claimed_at 列（批次认领锁）
+      const cols = await env.DB.prepare("PRAGMA table_info(scan_runs)").all<{ name: string }>();
+      if (!cols.results.some((c) => c.name === "step_claimed_at")) {
+        await env.DB.prepare("ALTER TABLE scan_runs ADD COLUMN step_claimed_at TEXT").run();
+      }
+    })();
   }
   return schemaReady;
 }
@@ -138,6 +145,15 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
       row = await env.DB.prepare("SELECT * FROM scan_runs WHERE id=?")
         .bind(runId)
         .first<{ status: string; started_at: string }>();
+    }
+    // 自愈推进：轮次仍在跑但批次链断了（invocation 被回收等）时，借轮询推进下一批；
+    // processScanBatch 内的认领锁保证同一批次只跑一次。
+    if (row && row.status === "running") {
+      const full = row as unknown as { vendors_done: number; vendors_total: number };
+      const ageMs = Date.now() - Date.parse(`${row.started_at.replace(" ", "T")}Z`);
+      if (ageMs > 10_000 && full.vendors_done < full.vendors_total) {
+        ctx.waitUntil(processScanBatch(env, runId, full.vendors_done, url.origin));
+      }
     }
     return row ? json(row) : json({ error: "not found" }, 404);
   }
