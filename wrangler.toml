@@ -1,0 +1,26 @@
+# AI Discover — Cloudflare Workers 配置（占位，无真实密钥）
+# 部署前：创建 D1 数据库后把 database_id 填入；密钥用 `wrangler secret put` 注入。
+
+name = "ai-discover"
+main = "worker/src/index.ts"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# 静态前端（web/ 目录）
+[assets]
+directory = "./web"
+
+# D1 数据库
+[[d1_databases]]
+binding = "DB"
+database_name = "ai-discover-db"
+database_id = "TODO-replace-with-real-d1-id"
+
+# 定时扫描：每天 12:00 Asia/Shanghai = 04:00 UTC
+[triggers]
+crons = ["0 4 * * *"]
+
+# 非敏感环境变量（敏感值一律走 secret，不写在这里）
+[vars]
+SCAN_TIMEZONE = "Asia/Shanghai"
+# EXTRACT_API_KEY 等密钥：wrangler secret put EXTRACT_API_KEY
