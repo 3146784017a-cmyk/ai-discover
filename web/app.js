@@ -141,12 +141,20 @@ function gemStyle(color) {
   const { h, s, l } = hexToHsl(color);
   if (isLight(color)) {
     // 浅色厂商（Microsoft 白）：同色系浅宝石，深字
-    return `--vendor-color:${color};--gem-a:${hsl(h, Math.max(s, 4), 99)};--gem-b:${hsl(h, Math.max(s, 5), 95)};--gem-c:${hsl(h, Math.max(s, 7), 88)};--gem-d:${hsl(h, Math.max(s, 9), 80)};--gem-deep:${hsl(h, Math.max(s, 8), 84)}`;
+    return `--vendor-color:${color};--gem-shine:.5;--gem-a:${hsl(h, Math.max(s, 4), 99)};--gem-b:${hsl(h, Math.max(s, 5), 95)};--gem-c:${hsl(h, Math.max(s, 7), 88)};--gem-d:${hsl(h, Math.max(s, 9), 80)};--gem-deep:${hsl(h, Math.max(s, 8), 84)}`;
   }
   // 深色宝石：基准明度压到 ≤46% 保证白字对比，色相不变
   const base = Math.min(l, 46);
   const sat = Math.min(s * 1.06 + 4, 96);
-  return `--vendor-color:${color};--gem-a:${hsl(h, sat, Math.min(base + 17, 62))};--gem-b:${hsl(h, sat, base)};--gem-c:${hsl(h, sat, Math.max(base - 11, 6))};--gem-d:${hsl(h, sat, Math.max(base - 20, 3))};--gem-deep:${hsl(h, sat, Math.max(base - 7, 5))}`;
+  // 近黑厂商（全部厂商/OpenAI/Kimi/Cursor/MiniMax/GitHub Copilot 等 l≤20）：渐变保持近黑，
+  // 最亮段不超过深灰（≤17%），玻璃高光同步压低，与「立刻扫一遍」黑按钮同等黑，不再银灰金属
+  const dark = l <= 20;
+  const aL = dark ? Math.min(base + 9, 17) : Math.min(base + 17, 62);
+  const cL = dark ? Math.max(base - 3, 2) : Math.max(base - 11, 6);
+  const dL = dark ? Math.max(base - 5, 1) : Math.max(base - 20, 3);
+  const deepL = dark ? Math.max(base - 2, 3) : Math.max(base - 7, 5);
+  const shine = dark ? .16 : .5;
+  return `--vendor-color:${color};--gem-shine:${shine};--gem-a:${hsl(h, sat, aL)};--gem-b:${hsl(h, sat, base)};--gem-c:${hsl(h, sat, cL)};--gem-d:${hsl(h, sat, dL)};--gem-deep:${hsl(h, sat, deepL)}`;
 }
 function deadlineInfo(d) {
   if (!d) return { text: "长期有效", urgent: false };
@@ -228,7 +236,9 @@ function renderChips() {
     btn.className = "chip";
     btn.type = "button";
     btn.dataset.vendor = v.id;
-    const inner = `<span class="chip-ico" style="color:${esc(v.color)}">${vendorSvg(v, "chip-svg")}</span><span>${esc(v.name)}</span>`;
+    // 浅色厂商（Microsoft 白）图标在浅色胶囊上用深色字形，与蛋仓列表一致，避免白底白图不可见
+    const iconColor = isLight(v.color) ? "#1d1d1f" : v.color;
+    const inner = `<span class="chip-ico" style="color:${esc(iconColor)}">${vendorSvg(v, "chip-svg")}</span><span>${esc(v.name)}</span>`;
     btn.innerHTML = `<span class="chip-label" style="display:inline-flex;align-items:center;gap:7px">${inner}</span>
       <span class="chip-label-top" aria-hidden="true">${inner}</span>`;
     btn.addEventListener("click", () => selectVendor(v.id));
@@ -935,20 +945,24 @@ const SCAN_GROUPS = [
   { label: "AI 大事组", size: 0 },
 ];
 let scanning = false;
-function renderScanGroups(done, total, finished) {
+let scanTick = null;
+/* 分组状态与后端 status 严格一致：done 才全 ✓；failed/超时时未查完的组标 ✗，
+   不再出现「四组全 ✓ 却提示扫描未完成」的语义矛盾 */
+function renderScanGroups(done, total, mode) {
   const wrap = $("#scanGroups");
   if (!wrap) return;
   wrap.hidden = false;
   // 后端只给 vendors_done 计数（无逐厂商完成名单）：按组顺序累计近似点亮
   let acc = 0;
-  wrap.innerHTML = SCAN_GROUPS.map((g, i) => {
+  wrap.innerHTML = SCAN_GROUPS.map((g) => {
     let st = "pending";
-    if (finished) st = "done";
+    if (mode === "done") st = "done";
+    else if (mode === "failed") st = g.size > 0 && done >= acc + g.size ? "done" : "failed";
     else if (g.size === 0) st = done > 0 ? "active" : "pending";
     else if (done >= acc + g.size) st = "done";
     else if (done > acc) st = "active";
     acc += g.size;
-    const mark = st === "done" ? "✓" : st === "active" ? "◐" : "○";
+    const mark = st === "done" ? "✓" : st === "active" ? "◐" : st === "failed" ? "✗" : "○";
     return `<span class="scan-group ${st}">${mark} ${esc(g.label)}</span>`;
   }).join("");
 }
@@ -961,59 +975,88 @@ async function startScan() {
   btn.textContent = "扫描中…";
   $("#scanProgress").hidden = false;
   $("#scanProgressBar").style.width = "4%";
-  renderScanGroups(0, 19, false);
+  renderScanGroups(0, 19, "running");
   const prevFeatured = featuredSig;
   let lastNew = 0;
+  let lastP = null;
+  const prog = { done: 0, total: 19, deals: 0, news: 0 };
+  const pollStart = Date.now();
+  const paintMeta = () => {
+    const sec = Math.max(1, Math.round((Date.now() - pollStart) / 1000));
+    $("#scanMeta").textContent = `已查 ${prog.done}/${prog.total} 家 · 新增福利 ${prog.deals} 条 · 大事 ${prog.news} 条 · 已用时 ${sec} 秒`;
+  };
+  paintMeta();
+  // 已用时心跳：vendors_done 暂时不变时秒数也在走，进度条另有流光动画，不显停滞
+  scanTick = setInterval(paintMeta, 500);
   try {
     const res = await fetch("/api/scan", { method: "POST" });
     if (!res.ok) throw new Error(res.status);
     const data = await res.json();
     const runId = data.runId ?? data.id;
     if (data.alreadyRunning) $("#scanMeta").textContent = "已有一轮扫描在跑，正在跟进进度…";
-    let attempts = 0;
+    const POLL_LIMIT_MS = 8 * 60_000; // 整轮扫描最长约 5 分钟，轮询必须等到终态
     const poll = async () => {
-      attempts += 1;
       const p = await fetchJson(`/api/scan/${runId}`, null);
       if (!p) {
-        if (attempts > 60) { finishScan(null, prevFeatured); return; }
-        setTimeout(poll, 1500); return;
+        if (Date.now() - pollStart > POLL_LIMIT_MS) { finishScan(lastP, prevFeatured, true); return; }
+        setTimeout(poll, 1000); return;
       }
-      const pct = p.vendors_total ? Math.round((p.vendors_done / p.vendors_total) * 100) : 0;
+      lastP = p;
+      prog.done = p.vendors_done ?? 0;
+      prog.total = p.vendors_total ?? 19;
+      prog.deals = p.deals_new ?? 0;
+      prog.news = p.news_new ?? 0;
+      const pct = prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
       $("#scanProgressBar").style.width = `${Math.max(pct, 4)}%`;
-      $("#scanMeta").textContent = `已查 ${p.vendors_done ?? 0}/${p.vendors_total ?? 19} 家 · 新增福利 ${p.deals_new ?? 0} 条 · 大事 ${p.news_new ?? 0} 条`;
-      renderScanGroups(p.vendors_done ?? 0, p.vendors_total ?? 19, false);
+      paintMeta();
+      renderScanGroups(prog.done, prog.total, "running");
       // 先出第一批：有新条目入库就先刷新列表（已读/已领取状态在 localStorage，刷新不丢）
-      const newCount = (p.deals_new ?? 0) + (p.news_new ?? 0);
+      const newCount = prog.deals + prog.news;
       if (newCount > lastNew && p.status !== "done") {
         lastNew = newCount;
         await loadData();
-        $("#scanMeta").textContent = `已查 ${p.vendors_done ?? 0}/${p.vendors_total ?? 19} 家 · 已先更新 ${newCount} 条，继续扫描中…`;
       }
       if (p.status === "done" || p.status === "failed") {
-        finishScan(p, prevFeatured);
-      } else setTimeout(poll, 1500);
+        finishScan(p, prevFeatured, false);
+      } else if (Date.now() - pollStart > POLL_LIMIT_MS) {
+        finishScan(p, prevFeatured, true);
+      } else setTimeout(poll, 1000);
     };
-    if (runId) poll(); else finishScan({ status: "done", deals_new: 0, news_new: 0 }, prevFeatured);
+    if (runId) poll();
+    else finishScan({ status: data.status ?? "done", vendors_done: data.vendors_done ?? 19, vendors_total: data.vendors_total ?? 19, deals_new: data.deals_new ?? 0, news_new: data.news_new ?? 0 }, prevFeatured, false);
   } catch {
-    finishScan(null, prevFeatured);
+    finishScan(null, prevFeatured, false);
   }
 }
-async function finishScan(p, prevFeatured) {
+async function finishScan(p, prevFeatured, timedOut) {
   scanning = false;
+  clearInterval(scanTick);
+  scanTick = null;
   const btn = $("#scanBtn");
   btn.disabled = false;
   btn.classList.remove("is-scanning");
   btn.textContent = "立刻扫一遍";
   $("#scanProgress").hidden = true;
-  renderScanGroups(19, 19, !!p);
-  setTimeout(() => { const w = $("#scanGroups"); if (w) w.hidden = true; }, 4000);
-  if (!p) { $("#scanMeta").textContent = "扫描接口暂不可用，请稍后再试"; return; }
+  if (!p) {
+    $("#scanGroups").hidden = true;
+    $("#scanMeta").textContent = timedOut ? "扫描超时，请稍后再试" : "扫描接口暂不可用，请稍后再试";
+    return;
+  }
+  const done = !timedOut && p.status === "done";
+  // 分组标记与结果提示同源：done 全 ✓ 并报新增条数；failed/超时未查完的组 ✗ 并报未完成
+  renderScanGroups(p.vendors_done ?? 0, p.vendors_total ?? 19, done ? "done" : "failed");
+  setTimeout(() => { const w = $("#scanGroups"); if (w) w.hidden = true; }, 6000);
   await loadData();
   const now = new Date();
-  $("#scanMeta").textContent = `上次扫描 ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-  if (p.status === "failed") toast("扫描未完成，已显示现有数据");
-  else if ((p.deals_new ?? 0) + (p.news_new ?? 0) > 0) toast(`扫描完成，新增 ${(p.deals_new ?? 0) + (p.news_new ?? 0)} 条`);
-  else toast("扫描完成，暂无新条目");
+  const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+  const added = (p.deals_new ?? 0) + (p.news_new ?? 0);
+  if (done) {
+    $("#scanMeta").textContent = `上次扫描 ${hhmm}`;
+    toast(added > 0 ? `扫描完成，新增 ${added} 条` : "扫描完成，暂无新条目");
+  } else {
+    $("#scanMeta").textContent = `上次扫描 ${hhmm}（未完成）`;
+    toast(timedOut ? "扫描超时，已显示现有数据" : "扫描未完成，已显示现有数据");
+  }
   // 精选仅在真正重要新信息（签名变化）时轮换并光扫，loadData 内已处理
   if (featuredSig === prevFeatured) { /* 无重要新信息，精选保持不动 */ }
 }
