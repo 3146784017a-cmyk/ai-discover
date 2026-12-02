@@ -26,6 +26,7 @@ cancelScan,
 processScanGroup,
 readSession,
 repairStoredData,
+sameResetProduct,
 SCAN_GROUPS,
 SELF_ORIGIN,
 startScan,
@@ -403,6 +404,7 @@ await migrateOldSchema(env);
 await env.DB.exec(SCHEMA_SQL);
 await env.DB.exec(INDEX_SQL);
 await seedData(env);
+await repairDatesAndResets(env);
 })();
 // 失败时清掉缓存的 rejected promise，允许下一次请求重试，而不是永久 1101
 schemaReady.catch(() => {
@@ -410,6 +412,40 @@ schemaReady = null;
 });
 }
 return schemaReady;
+}
+
+/**
+ * 存量修复（幂等）：
+ * 1. verified_at=0 的行回填真实核实时间（旧迁移写了 0，前端会显示 1970）：
+ *    重置规则回填种子核实日；福利回填其发现时间（无则种子核实日）。
+ * 2. 重置规则同产品重复行清理（种子 key 与扫描 key 并存导致双卡）：
+ *    保留策展行、合并 verified_at、删除重复行、订阅 key 迁移到保留行。meta 标记只跑一次。
+ */
+async function repairDatesAndResets(env: Env): Promise<void> {
+await env.DB.batch([
+env.DB.prepare("UPDATE reset_rules SET verified_at=? WHERE verified_at=0").bind(VERIFIED_SEED_MS),
+env.DB.prepare("UPDATE deals SET verified_at=CASE WHEN discovered_at>0 THEN discovered_at ELSE ? END WHERE verified_at=0").bind(VERIFIED_SEED_MS),
+]);
+const done = await getMeta(env, "resets_deduped_v1");
+if (done === "1") return;
+const { results: rows } = await env.DB.prepare("SELECT * FROM reset_rules ORDER BY id ASC").all<Record<string, unknown>>();
+const { kept, remap } = dedupeResetRows(rows);
+if (remap.size) {
+const stmts: D1PreparedStatement[] = [];
+for (const r of kept) {
+stmts.push(env.DB.prepare("UPDATE reset_rules SET verified_at=? WHERE key=?").bind(Number(r.verified_at ?? 0), String(r.key)));
+}
+for (const droppedKey of remap.keys()) {
+stmts.push(env.DB.prepare("DELETE FROM reset_rules WHERE key=?").bind(droppedKey));
+}
+await env.DB.batch(stmts);
+const raw = await getSetting(env, "subscribed");
+if (Array.isArray(raw)) {
+const next = [...new Set(raw.filter((x): x is string => typeof x === "string").map((k) => remap.get(k) ?? k))];
+await setSetting(env, "subscribed", next);
+}
+}
+await setMeta(env, "resets_deduped_v1", "1");
 }
 
 /* ---------------- 设置与元数据 ---------------- */
@@ -508,6 +544,45 @@ return { score, reason};
 
 const SCAN_STALE_MS = 10 * 60 * 1000;
 
+/**
+ * 重置规则去重：同产品（特征词匹配）只保留一行。
+ * 保留规则：有 plan 的（种子策展行）优先，其次 verified_at 最新，再 id 最小。
+ * 返回保留行与被合并 key → 保留 key 的映射（订阅状态随之迁移）。
+ */
+function dedupeResetRows(rows: Record<string, unknown>[]): { kept: Record<string, unknown>[]; remap: Map<string, string> } {
+const parent = rows.map((_, i) => i);
+const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+for (let i = 0; i < rows.length; i++) {
+for (let j = i + 1; j < rows.length; j++) {
+if (sameResetProduct(String(rows[i].service ?? ""), String(rows[j].service ?? ""))) {
+parent[find(j)] = find(i);
+}
+}
+}
+const clusters = new Map<number, Record<string, unknown>[]>();
+rows.forEach((r, i) => {
+const root = find(i);
+if (!clusters.has(root)) clusters.set(root, []);
+clusters.get(root)!.push(r);
+});
+const kept: Record<string, unknown>[] = [];
+const remap = new Map<string, string>();
+for (const cluster of clusters.values()) {
+const best = [...cluster].sort((a, b) => {
+const planA = String(a.plan ?? "") ? 0 : 1;
+const planB = String(b.plan ?? "") ? 0 : 1;
+return planA - planB || Number(b.verified_at ?? 0) - Number(a.verified_at ?? 0) || Number(a.id) - Number(b.id);
+})[0];
+const mergedVerified = Math.max(...cluster.map((r) => Number(r.verified_at ?? 0)));
+kept.push(mergedVerified > Number(best.verified_at ?? 0) ? { ...best, verified_at: mergedVerified } : best);
+for (const r of cluster) {
+if (r.key !== best.key) remap.set(String(r.key), String(best.key));
+}
+}
+kept.sort((a, b) => Number(a.id) - Number(b.id));
+return { kept, remap };
+}
+
 async function radarPayload(env: Env): Promise<unknown> {
 const now = Date.now();
 const [dealRes, newsRes, resetRes, stateRes, favRes] = await Promise.all([
@@ -522,10 +597,17 @@ for (const s of stateRes.results) stateByKey.set(`${s.item_type}:${s.item_id}`, 
 const favSet = new Set(favRes.results.map((f) => `${f.item_type}:${f.item_id}`));
 
 const follows = resolveFollows(await getSetting(env, "follows"));
+/* 重置规则读时去重：同产品只出一张卡；订阅 key 随合并迁移到保留行 */
+const { kept: keptResets, remap: resetKeyRemap } = dedupeResetRows(resetRes.results);
 const subscribedRaw = await getSetting(env, "subscribed");
-const subscribed = Array.isArray(subscribedRaw)
+const subscribed = [
+...new Set(
+(Array.isArray(subscribedRaw)
 ? subscribedRaw.filter((x): x is string => typeof x === "string")
-: ["chatgpt-codex-plus-window", "gemini-api-daily-quota"];
+: ["chatgpt-codex-plus-window", "gemini-api-daily-quota"]
+).map((k) => resetKeyRemap.get(k) ?? k),
+),
+];
 const keywordsRaw = await getSetting(env, "keywords");
 const keywords = Array.isArray(keywordsRaw)
 ? keywordsRaw.filter((x): x is string => typeof x === "string")
@@ -561,7 +643,7 @@ read_at: st === "read"? at: null,
 .filter((d) => d.state!== "cleared");
 
 const subscribedVendors = new Set(
-resetRes.results.filter((r) => subscribed.includes(r.key as string)).map((r) => r.vendor_id as string),
+keptResets.filter((r) => subscribed.includes(r.key as string)).map((r) => r.vendor_id as string),
 );
 const featuredById = new Map<number, { score: number; reason: string}>();
 deals
@@ -651,7 +733,7 @@ const lastRun = await env.DB.prepare("SELECT status, error FROM scan_runs ORDER 
 
 return {
 deals: dealsOut,
-resets: resetRes.results.map((r) => ({
+resets: keptResets.map((r) => ({
 id: r.id as number,
 key: r.key as string,
 vendor: r.vendor_id as string,

@@ -4,7 +4,11 @@
 
 /* ===== 预检（等效 Tailwind preflight 子集） ===== */
 *, *::before, *::after { box-sizing: border-box; border: 0 solid; }
-html { -webkit-text-size-adjust: 100%; }
+html {
+  -webkit-text-size-adjust: 100%;
+  /* 滚动位置由应用自己管理（同页保持、切页回顶），关掉浏览器滚动锚定防 DOM 替换后被拉回旧位置 */
+  overflow-anchor: none;
+}
 body { margin: 0; }
 h1, h2, h3, h4, p, ul, ol, figure { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
@@ -103,9 +107,9 @@ img, svg { display: block; vertical-align: middle; }
   font-variant-numeric: tabular-nums;
 }
 .section-title { font-size: 21px; font-weight: 700; letter-spacing: -0.018em; line-height: 1.3; }
-/* 今日精选标题行（与空间版一致）：「今日精选」黑色粗体 20px、「编辑推荐」蓝色同字号粗体 */
-.featured-head { font-size: 20px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.3; }
-.featured-head-main { color: var(--text); }
+/* 今日精选标题行（与空间版一致）：整行蓝色小字「今日精选 · 编辑推荐」 */
+.featured-head { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; color: var(--link); }
+.featured-head-main { color: var(--link); }
 .featured-head-sub { color: var(--link); }
 .card-title { font-size: 16.5px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.4; }
 .body-text { font-size: 14.5px; font-weight: 400; line-height: 1.55; }
@@ -881,6 +885,10 @@ img, svg { display: block; vertical-align: middle; }
   box-shadow:
     inset 0 1px 0 rgba(255,255,255,0.14),
     0 24px 54px rgba(10,10,24,0.32);
+  /* 卡片可滑动/可点开，拖动时不选中文字 */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .editorial-art {
   position: relative;
@@ -1062,6 +1070,10 @@ img, svg { display: block; vertical-align: middle; }
   touch-action: pan-y;
   cursor: grab;
   border-radius: 34px;
+  /* 拖动翻页时不选中卡内文字（防蓝色高亮） */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .featured-viewport:active { cursor: grabbing; }
 .featured-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -1092,6 +1104,17 @@ img, svg { display: block; vertical-align: middle; }
   display: flex;
   flex-direction: column;
   transition: opacity 0.25s ease, scale 0.25s ease;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* 重置卡：点开/收起的卡面拖动不选字（展开的规则正文保持可选中复制） */
+.reset-card .reset-preview-row,
+.reset-card .card-title,
+.reset-card .caption {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 /* 精选卡退场（点已领取/稍后/已读后）：整卡淡出 + 微缩，250ms 后状态才落库、
    下一张补位——不再点完卡一下直接消失（轮播几何不能收高度，故不用高度收拢） */
@@ -1337,7 +1360,13 @@ img, svg { display: block; vertical-align: middle; }
 .featured-card.is-light .featured-value-sub { color: var(--dim); }
 
 /* ===== 卡片左滑忽略（苹果邮件式）：右侧露出红色操作区，卡片跟手 ===== */
-.swipe-wrap { position: relative; }
+.swipe-wrap {
+  position: relative;
+  /* 滑动卡片拖动时不选中文字 */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
 /* 红色删除块：宽度由 JS 逐帧驱动 = 当前露出量 + 卡片圆角半径（CSS 92px
    只是首帧兜底）——多出的一个圆角半径垫在卡片身下，卡片圆角切出的上下
    缺口背后露出的是红色而非页面底色；贴卡边缘永远与卡片边缘重合，

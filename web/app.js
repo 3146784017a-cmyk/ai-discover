@@ -160,12 +160,16 @@ function fmtDateTime(ms) {
 }
 
 function fmtDate(ms) {
+  /* 无日期（null/0/非法）返回空串，绝不格式化成 1970/1/1 */
+  if (ms == null || !(ms > 0)) return "";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
   return new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
     year: "numeric",
     month: "numeric",
     day: "numeric",
-  }).format(new Date(ms));
+  }).format(d);
 }
 
 function domainOf(url) {
@@ -468,10 +472,67 @@ async function api(path, body) {
   return res.json();
 }
 
+/* 标题规范化（与后端 dedupeKey 同口径）：NFKC 折叠全角、去日期前缀、去空白/标点/符号 */
+function normTitleKey(title) {
+  return String(title ?? "")
+    .normalize("NFKC")
+    .replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*/, "")
+    .replace(/^[A-Z][a-z]+ \d{1,2}, \d{4}\s*[·\-—:：]?\s*/, "")
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]/gu, "");
+}
+
+function sourceHostOf(item) {
+  try {
+    return new URL(item.source_url || item.claim_link || "").hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/* 展示层去重兜底：同规范化标题且（同厂商或同来源站）的条目只留一条，
+   保留信息更全的那条——扫描中途/后端残留重复时，列表与计数都不翻倍 */
+function dedupeItems(items, bodyOf) {
+  const groups = new Map();
+  for (const item of items) {
+    const k = normTitleKey(item.title);
+    if (!k) continue;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(item);
+  }
+  const drop = new Set();
+  for (const group of groups.values()) {
+    if (group.length <= 1) continue;
+    const clusters = [];
+    for (const item of group) {
+      const host = sourceHostOf(item);
+      const hit = clusters.find(
+        (c) => c.some((x) => x.vendor === item.vendor || (host && sourceHostOf(x) === host)),
+      );
+      if (hit) hit.push(item);
+      else clusters.push([item]);
+    }
+    for (const cluster of clusters) {
+      if (cluster.length <= 1) continue;
+      const best = [...cluster].sort(
+        (a, b) => bodyOf(b).length - bodyOf(a).length || (a.discovered_at ?? 0) - (b.discovered_at ?? 0),
+      )[0];
+      for (const item of cluster) if (item !== best) drop.add(item);
+    }
+  }
+  return items.filter((x) => !drop.has(x));
+}
+
 function normalizeData(payload) {
   /* cleared 条目永不展示（与空间服务端一致：清除后从数据里消失） */
-  payload.deals = (payload.deals ?? []).filter((d) => d.state !== "cleared");
-  payload.news = (payload.news ?? []).filter((n) => n.state !== "cleared");
+  payload.deals = dedupeItems(
+    (payload.deals ?? []).filter((d) => d.state !== "cleared"),
+    (d) => d.description ?? "",
+  );
+  payload.news = dedupeItems(
+    (payload.news ?? []).filter((n) => n.state !== "cleared"),
+    (n) => n.summary ?? "",
+  );
   return payload;
 }
 
@@ -715,14 +776,18 @@ function derived() {
   d.visibleResets = data.resets
     .filter((r) => data.follows[r.vendor] !== false)
     .filter((r) => !f || r.vendor === f);
-  /* 提醒中心 */
+  /* 提醒中心：关闭后 4 小时重现；只有「新紧急项」才提前重现。
+     关闭时间以 localStorage 为准（服务端 meta 为兜底），切页/刷新不丢。 */
   d.hasReminders = d.urgentDeals.length > 0 || d.upcomingResets.length > 0 || d.snoozedDeals.length > 0;
   d.remindersCount = d.urgentDeals.length + Math.min(d.upcomingResets.length, 3) + d.snoozedDeals.length;
-  const dismissedAt = data.reminders_dismissed_at ?? null;
+  const dismissedAt = remindersDismissedAt(data);
+  /* 新紧急 = 紧急项本身在关闭之后才出现：关闭后新发现的紧急福利，
+     或关闭之后才进入 3 天截止窗口的福利。普通新福利不算，避免刚关就弹回。 */
   const newUrgent =
     dismissedAt != null &&
-    (d.pendingDeals.some((x) => x.discovered_at > dismissedAt) ||
-      d.urgentDeals.some((x) => x.expires_at != null && x.expires_at - 3 * 86400e3 > dismissedAt));
+    d.urgentDeals.some(
+      (x) => x.discovered_at > dismissedAt || (x.expires_at != null && x.expires_at - 3 * 86400e3 > dismissedAt),
+    );
   const timeUp = dismissedAt == null || now - dismissedAt >= 4 * 3600e3;
   d.showRemindersPanel =
     d.hasReminders && (state.remindersOverride || timeUp || newUrgent || state.remindersLeaving);
@@ -904,8 +969,37 @@ async function markAll(kind) {
   await refresh();
 }
 
+/* 提醒中心关闭时间：localStorage 持久化（切页/刷新/重开都不丢），服务端 meta 同步一份 */
+const REMINDERS_DISMISSED_KEY = "ai-discover-reminders-dismissed-at";
+
+function remindersDismissedAt(data) {
+  let local = null;
+  try {
+    const raw = localStorage.getItem(REMINDERS_DISMISSED_KEY);
+    const n = raw == null ? NaN : Number(raw);
+    if (Number.isFinite(n) && n > 0) local = n;
+  } catch {
+    /* localStorage 不可用时只用服务端值 */
+  }
+  const server = data?.reminders_dismissed_at ?? null;
+  if (local == null) return server;
+  if (server == null) return local;
+  return Math.max(local, server);
+}
+
+function persistRemindersDismissed(at) {
+  try {
+    if (at == null) localStorage.removeItem(REMINDERS_DISMISSED_KEY);
+    else localStorage.setItem(REMINDERS_DISMISSED_KEY, String(at));
+  } catch {
+    /* 忽略 */
+  }
+}
+
 function closeReminders() {
   state.remindersOverride = false;
+  /* 先落本地时间戳：动画期间切页也不会让面板弹回 */
+  persistRemindersDismissed(Date.now());
   const doDismiss = async () => {
     try {
       await api("/api/reminders/dismiss", {});
@@ -933,6 +1027,7 @@ function closeReminders() {
 
 async function openReminders() {
   state.remindersOverride = true;
+  persistRemindersDismissed(null);
   try {
     await api("/api/reminders/show", {});
   } catch {
@@ -1352,7 +1447,7 @@ function featuredCardHtml(deal) {
         ${vendorBlock(brand, 44)}
         <div class="min-w-0 flex-1">
           <p class="truncate text-[15px] font-semibold leading-tight" style="color:${txMain}">${esc(dealVendorLabel(deal))}</p>
-          <p class="mt-1 truncate text-xs leading-tight" style="color:${txSub}">${esc(KIND_LABEL[deal.kind] ?? deal.kind)} · 核实于 ${fmtDate(deal.verified_at)} · ${esc(deal.source_name ?? "")}</p>
+          <p class="mt-1 truncate text-xs leading-tight" style="color:${txSub}">${esc(KIND_LABEL[deal.kind] ?? deal.kind)}${fmtDate(deal.verified_at) ? ` · 核实于 ${fmtDate(deal.verified_at)}` : ""} · ${esc(deal.source_name ?? "")}</p>
         </div>
       </div>
       <p class="featured-desc" style="color:${txBody}">${esc(deal.description)}</p>
@@ -1507,7 +1602,7 @@ function dealCardHtml(deal, opts = {}) {
       ? cardX(`忽略这条福利：${deal.title}`, dk, `data-action="deal-x" data-id="${deal.id}" data-next="dismissed"`)
       : "";
   const metaRow = `<div class="deal-meta-row relative mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-      <span class="card-meta-detail" style="color:${tdDk ?? "var(--dim)"}">核实于 ${fmtDate(deal.verified_at)} · ${esc(deal.source_name ?? "")}</span>
+      <span class="card-meta-detail" style="color:${tdDk ?? "var(--dim)"}">${fmtDate(deal.verified_at) ? `核实于 ${fmtDate(deal.verified_at)} · ` : ""}${esc(deal.source_name ?? "")}</span>
       ${deal.source_url ? `<a class="card-meta-detail font-medium" style="color:${dk ? esc(theme.accent) : "var(--link)"}" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">来源</a>` : ""}
     </div>`;
   let actions = "";
@@ -1714,7 +1809,7 @@ function resetCardHtml(reset) {
       </div>
       <p class="body-text mt-2 tx-text opacity-90">${esc(reset.rule_text)}</p>
       <div class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs tx-dim">
-        <span>核实于 ${fmtDate(reset.verified_at)} · 规则会变，以官方为准</span>
+        <span>${fmtDate(reset.verified_at) ? `核实于 ${fmtDate(reset.verified_at)} · ` : ""}规则会变，以官方为准</span>
         ${reset.rule_source_url ? `<a class="font-medium" style="color:var(--link)" href="${esc(reset.rule_source_url)}" target="_blank" rel="noreferrer">规则来源</a>` : ""}
         ${reset.usage_url ? `<a class="font-medium" style="color:var(--link)" href="${esc(reset.usage_url)}" target="_blank" rel="noreferrer">查看我的额度</a>` : ""}
       </div>
@@ -2042,7 +2137,7 @@ function sheetDealHtml(deal) {
     ${deal.eligibility ? `<div class="mt-4 rounded-2xl px-4 py-3" style="background:${dk ? "rgba(255,255,255,0.10)" : "rgba(120,120,128,0.09)"}"><p class="text-xs font-semibold" style="color:${td}">领取条件</p><p class="mt-1 text-sm leading-relaxed" style="color:${tx}">${esc(deal.eligibility)}</p></div>` : ""}
     <div class="mt-5 space-y-1.5 border-t pt-4 text-[13px] leading-relaxed" style="border-color:${dk ? "rgba(255,255,255,0.16)" : "var(--border)"};color:${td}">
       <p>来源：${esc(deal.source_name || "—")}${deal.source_url ? ` · <a class="font-medium" style="color:${dk ? esc(theme.accent) : "var(--link)"}" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">${esc(domainOf(deal.source_url))} →</a>` : ""}</p>
-      <p>核实于 ${fmtDate(deal.verified_at)} · 上架于 ${fmtDate(deal.discovered_at)}</p>
+      <p>${fmtDate(deal.verified_at) ? `核实于 ${fmtDate(deal.verified_at)} · ` : ""}上架于 ${fmtDate(deal.discovered_at)}</p>
       <p>截止：${deal.expires_at != null ? fmtDateTime(deal.expires_at) : "长期有效，无固定截止"}</p>
     </div>`;
   const primary = primaryUrl
@@ -2224,7 +2319,17 @@ function render() {
     if (mt) mt.style.animation = "none";
   }
   postRender(tabChanged);
-  if (!tabChanged && scrollY > 0) window.scrollTo(0, scrollY);
+  if (tabChanged) {
+    /* 切分区回顶部（与空间版一致）：DOM 替换后强制回顶，rAF 再补一次防锚定/布局后被拉回 */
+    window.scrollTo(0, 0);
+    requestAnimationFrame(() => {
+      window.scrollTo(0, 0);
+      updateMiniHeader();
+    });
+  } else if (scrollY > 0) {
+    /* 同分区操作（展开/筛选/状态变更）保持滚动位置不动 */
+    window.scrollTo(0, scrollY);
+  }
   lastTabRendered = state.tab;
   lastSignature = sig;
   if (state.detail && !sheetState.entering && !sheetState.leaving && !sheetState.dragLeaving && !sheetState.dragging) {
@@ -2728,12 +2833,15 @@ function initCarousel() {
     const dx = e.clientX - dr.startX;
     if (!dr.captured && Math.abs(dx) > 6) {
       dr.captured = true;
+      window.getSelection()?.removeAllRanges();
       viewport.classList.add("is-sliding");
       try {
         viewport.setPointerCapture(dr.pointerId);
       } catch {}
     }
     if (!dr.captured) return;
+    /* 拖动中阻止默认行为：不选中卡内文字、不触发图片/链接拖拽 */
+    e.preventDefault();
     dr.pendingX = e.clientX;
     if (!dr.raf) {
       dr.raf = requestAnimationFrame(() => {
@@ -2765,6 +2873,8 @@ function initCarousel() {
   };
   viewport.addEventListener("pointerup", endDrag);
   viewport.addEventListener("pointercancel", endDrag);
+  /* 原生拖拽（图片/链接）一律禁止，避免拖动翻页时拖出幽灵图或选中文字 */
+  viewport.addEventListener("dragstart", (e) => e.preventDefault());
   viewport.addEventListener(
     "click",
     (e) => {
@@ -2957,6 +3067,7 @@ function initSwipe(wrap) {
     if (!dr.locked) {
       if (Math.abs(dx) > 9 && Math.abs(dx) > Math.abs(dy) * 1.3) {
         dr.locked = true;
+        window.getSelection()?.removeAllRanges();
         try {
           front.setPointerCapture(dr.pointerId);
         } catch {}
@@ -2967,6 +3078,8 @@ function initSwipe(wrap) {
         return;
       }
     }
+    /* 横滑已锁定：阻止默认行为，拖动不选中文字 */
+    e.preventDefault();
     const raw = dr.startPos + dx;
     const a = Math.abs(raw);
     let x = a <= SWIPE_ACTION_W ? raw : Math.sign(raw) * (SWIPE_ACTION_W + Math.min(24, (a - SWIPE_ACTION_W) * 0.3));
