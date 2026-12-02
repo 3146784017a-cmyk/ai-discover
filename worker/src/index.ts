@@ -645,6 +645,8 @@ finished:!!session && session.finished &&!scanActive,
 
 const remindersDismissedAt = Number((await getMeta(env, "reminders_dismissed_at"))?? 0);
 const lastScanAt = await getMeta(env, "last_scan_at");
+// 最近一轮扫描的厂商级失败记录（便于核查各厂商成败，前端不展示）
+const lastRun = await env.DB.prepare("SELECT status, error FROM scan_runs ORDER BY id DESC LIMIT 1").first<{ status: string; error: string | null}>().catch(() => null);
 
 return {
 deals: dealsOut,
@@ -676,6 +678,8 @@ favorite_points: favoritePoints,
 last_scan_at: lastScanAt? Number(lastScanAt): null,
 scan_in_progress: scanActive,
 scan_progress: scanProgress,
+last_scan_status: lastRun?.status ?? null,
+last_scan_error: lastRun?.error ? String(lastRun.error).slice(0, 2000) : null,
 reminders_dismissed_at: remindersDismissedAt > 0? remindersDismissedAt: null,
 };
 }
@@ -756,8 +760,8 @@ return json({ ok: true});
 
 if (path === "/api/favorite" && req.method === "POST") {
 const b = await readJson(req);
-const type = b.item_type === "news"? "news": "deal";
-const id = Number(b.item_id);
+const type = (b.item_type ?? b.kind) === "news"? "news": "deal";
+const id = Number(b.item_id ?? b.id);
 if (!id) return json({ error: "bad request"}, 400);
 if (b.favorite) {
 await env.DB.prepare("INSERT OR IGNORE INTO favorites (item_type, item_id) VALUES (?,?)")
@@ -774,14 +778,14 @@ const b = await readJson(req);
 const vendor = String(b.vendor?? "");
 if (!VENDOR_LABELS[vendor]) return json({ error: "bad request"}, 400);
 const follows = resolveFollows(await getSetting(env, "follows"));
-follows[vendor] = b.followed === true;
+follows[vendor] = (b.followed ?? b.follow) === true;
 await setSetting(env, "follows", follows);
 return json({ ok: true});
 }
 
 if (path === "/api/subscribed" && req.method === "POST") {
 const b = await readJson(req);
-const key = String(b.reset_key?? "");
+const key = String(b.reset_key ?? b.key ?? "");
 if (!key) return json({ error: "bad request"}, 400);
 const raw = await getSetting(env, "subscribed");
 const cur = Array.isArray(raw)
@@ -881,8 +885,8 @@ return json({ ok: true});
 
 if (path === "/api/ask" && req.method === "POST") {
 const b = await readJson(req);
-const type = b.item_type === "news"? "news": "deal";
-const id = Number(b.item_id);
+const type = (b.item_type ?? b.kind) === "news"? "news": "deal";
+const id = Number(b.item_id ?? b.id);
 if (!id) return json({ error: "bad request"}, 400);
 let question: string;
 if (type === "deal") {

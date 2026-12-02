@@ -254,6 +254,19 @@ function isDealText(t: string): boolean {
   return DEAL_KW.test(t);
 }
 
+/** 礼品指南/购物清单（编辑内容，非可领取福利） */
+const GIFT_GUIDE_RE =
+  /gift guide|holiday gifts?\b|gifts?\b[^.]{0,40}\b(developers?|want|ideas?|guide)\b|礼品指南|礼物清单|购物指南|送礼指南/i;
+
+/** 详情页完整标题优先：og:title 更长且与现标题同前缀时替换（修列表页截断标题） */
+function fullerTitle(current: string, pageTitle: string | null): string {
+  if (!pageTitle) return current;
+  const pt = pageTitle.trim();
+  if (pt.length <= current.length) return current;
+  const prefix = current.toLowerCase().slice(0, 24);
+  return pt.toLowerCase().startsWith(prefix) ? pt : current;
+}
+
 function pickEvidence(segs: string[], kw: RegExp): string | null {
   const hit = segs.find((s) => kw.test(s) && !QUESTION_KW.test(s));
   return hit ? hit.slice(0, 240) : null;
@@ -711,10 +724,12 @@ async function enrichDealFromDetail(
   let summary = item.desc.slice(0, 220) || item.title;
   let eligibility = extractEligibility(item.desc);
 
-  if ((!evidence || !deadline) && budget.left > 0) {
+  let title = item.title;
+  if ((!evidence || !deadline || title.length >= 50) && budget.left > 0) {
     budget.left--;
     try {
       const html = await fetchText(item.link);
+      title = fullerTitle(title, extractPageTitle(html));
       const text = htmlToText(html);
       const segs = segments(text);
       evidence = evidence ?? pickEvidence(segs, DEAL_KW);
@@ -729,7 +744,7 @@ async function enrichDealFromDetail(
   if (!evidence) return null; // 真实性门槛：无原文证据不入库
   return makeDeal({
     vendorId: vendor.id,
-    title: item.title,
+    title,
     description: summary || evidence,
     valueLabel: extractValueLabel(`${item.title} ${evidence}`),
     eligibility,
@@ -752,11 +767,11 @@ async function enrichNews(
   let publishedAt = item.publishedAt;
   let evidence = (item.desc || item.title).slice(0, 240);
 
-  if (summary.length < 20 && budget.left > 0) {
+  if ((summary.length < 20 || title.length >= 55) && budget.left > 0) {
     budget.left--;
     try {
       const html = await fetchText(item.link);
-      title = extractPageTitle(html) ?? title;
+      title = fullerTitle(title, extractPageTitle(html));
       publishedAt = publishedAt ?? extractPublishedMeta(html);
       const segs = segments(htmlToText(html));
       const good = segs.find(
@@ -765,6 +780,9 @@ async function enrichNews(
       if (good) {
         summary = summaryMinusTitle(good, title).slice(0, 220);
         evidence = good.slice(0, 240);
+      } else if (summary.length >= 20) {
+        // 标题换成完整版后，按新标题重算摘要分离，避免摘要残留标题片段
+        summary = summaryMinusTitle(item.desc, title).slice(0, 220);
       }
     } catch {
       // 详情页失败则保留列表摘要（可为空，不复制标题充数）
@@ -812,7 +830,9 @@ export async function scanVendor(vendor: VendorDef): Promise<VendorResult> {
         else if (src.kind === "listing") items = extractListing(raw, src);
         else if (src.kind === "changelog") items = extractChangelog(htmlToText(raw), src.url);
         for (const item of items) {
-          if (isDealText(`${item.title} ${item.desc}`)) dealItems.push(item);
+          // 礼品指南/购物清单类编辑内容不是可领取福利（哪怕提到折扣），归新闻
+          if (GIFT_GUIDE_RE.test(item.title)) newsItems.push(item);
+          else if (isDealText(`${item.title} ${item.desc}`)) dealItems.push(item);
           else newsItems.push(item);
         }
         if (src.kind === "promo" || src.promo) {
