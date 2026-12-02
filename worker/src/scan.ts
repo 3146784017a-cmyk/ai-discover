@@ -258,13 +258,17 @@ function isDealText(t: string): boolean {
 const GIFT_GUIDE_RE =
   /gift guide|holiday gifts?\b|gifts?\b[^.]{0,40}\b(developers?|want|ideas?|guide)\b|礼品指南|礼物清单|购物指南|送礼指南/i;
 
-/** 详情页完整标题优先：og:title 更长且与现标题同前缀时替换（修列表页截断标题） */
+/** 详情页完整标题优先：og:title 更长且与现标题共享足够实词时替换（修列表页截断标题） */
 function fullerTitle(current: string, pageTitle: string | null): string {
   if (!pageTitle) return current;
-  const pt = pageTitle.trim();
+  const pt = pageTitle.trim().replace(/\s*[\\|]\s*[^\\|]{2,30}$/, "").trim();
   if (pt.length <= current.length) return current;
-  const prefix = current.toLowerCase().slice(0, 24);
-  return pt.toLowerCase().startsWith(prefix) ? pt : current;
+  if (pt.toLowerCase().startsWith(current.toLowerCase().slice(0, 24))) return pt;
+  const words = (s: string) =>
+    new Set(s.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter((w) => w.length >= 4));
+  const cur = words(current);
+  const shared = [...words(pt)].filter((w) => cur.has(w)).length;
+  return shared >= 3 ? pt : current;
 }
 
 function pickEvidence(segs: string[], kw: RegExp): string | null {
