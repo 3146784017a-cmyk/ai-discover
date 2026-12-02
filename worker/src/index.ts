@@ -118,8 +118,12 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise
     const row = await env.DB.prepare("SELECT status, vendors_done, started_at FROM scan_runs WHERE id=?")
       .bind(body.run)
       .first<{ status: string; vendors_done: number; started_at: string }>();
-    if (!row || row.status !== "running" || row.vendors_done !== body.from) {
+    if (!row || row.status !== "running") {
       return json({ ok: false, reason: "stale step" });
+    }
+    if (row.vendors_done !== body.from) {
+      // 进度已被轮询自愈推进到更后面的批次：本步无需重复执行，按成功处理
+      return json({ ok: true, reason: "stale step" });
     }
     if (Date.now() - Date.parse(`${row.started_at.replace(" ", "T")}Z`) > STALE_RUN_MS) {
       await failStaleRun(env, body.run);
