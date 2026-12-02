@@ -219,10 +219,15 @@ function looksLikeCode(s: string): boolean {
 
 /** 抓取样板残留（JS 提示/导航/页脚/文档索引等）：一律剥离，绝不入库充数 */
 const BOILERPLATE_RE =
-  /(you need to enable javascript|enable javascript to run|javascript is (required|disabled)|please enable|skip to (main )?content|skip navigation|fetch the complete documentation index|complete documentation index|llms\.txt|documentation index|back to top|all rights reserved|copyright ©|privacy policy|terms of (service|use)|cookie (policy|settings|preferences)|we use cookies|subscribe to (our|the) newsletter|sign up for (our|the) newsletter|follow us on|share this (page|article)|related (articles|posts|stories)|you may also like|recommended for you|read next|table of contents|on this page|edit this page|was this (page|article) helpful|last updated on|printed from|跳过导航|回到顶部|隐私政策|服务条款|版权所有|订阅我们的|相关文章|推荐阅读)/i;
+  /(you need to enable javascript|enable javascript to run|javascript is (required|disabled)|please enable|skip to (main )?content|skip navigation|fetch the complete documentation index|complete documentation index|llms\.txt|documentation index|use this file to discover|discover all available pages|before exploring further|back to top|all rights reserved|copyright ©|privacy policy|terms of (service|use)|cookie (policy|settings|preferences)|we use cookies|subscribe to (our|the) newsletter|sign up for (our|the) newsletter|follow us on|share this (page|article)|related (articles|posts|stories)|you may also like|recommended for you|read next|table of contents|on this page|edit this page|was this (page|article) helpful|last updated on|printed from|跳过导航|回到顶部|隐私政策|服务条款|版权所有|订阅我们的|相关文章|推荐阅读)/i;
+
+/** 署名/分类样板行（如 "Engineering December 2, 2026 By Mistral"） */
+const BYLINE_RE =
+  /^(research|engineering|product|company|announcements?|news|blog|updates?|stories|perspectives?)\s+[a-z]+ \d{1,2}, \d{4}\s+by\s+\w+$/i;
 
 function isBoilerplate(s: string): boolean {
   if (BOILERPLATE_RE.test(s)) return true;
+  if (BYLINE_RE.test(s.trim())) return true;
   if (/\\/.test(s)) return true;
   if (/^(home|blog|news|docs|documentation|support|pricing|products|solutions|company|about|contact|login|sign in|get started)(\s*[|·\/]\s*\w+){2,}$/i.test(s.trim())) return true;
   return false;
@@ -556,10 +561,18 @@ function pickSummary(title: string, candidates: string[], max = 220): string {
   for (const c of candidates) {
     if (!c || isBoilerplate(c)) continue;
     const rest = summaryMinusTitle(c, title);
-    if (rest.length >= 20 && !overlapsTitle(rest, title)) return truncateWords(rest, max);
-    if (c.length >= 40 && !overlapsTitle(c, title) && rest.length >= 12) return truncateWords(rest, max);
+    if (rest.length >= 20 && !overlapsTitle(rest, title)) return finishSummary(rest, max);
+    if (c.length >= 40 && !overlapsTitle(c, title) && rest.length >= 12) return finishSummary(rest, max);
   }
   return "";
+}
+
+/** 摘要收尾：去尾部标点簇；非句末结尾的长摘要补省略号（不半词裸结尾） */
+function finishSummary(s: string, max: number): string {
+  let out = truncateWords(s, max);
+  out = out.replace(/[，、；：,;:]+(?=…?$)/, "").replace(/([。！？.!?])…$/, "$1");
+  if (out.length >= 40 && !/[。！？.!?…」”）)]$/.test(out)) out = `${out.replace(/[\s,，、:：;；\-—]+$/, "")}…`;
+  return out;
 }
 
 function hostAllowed(hostname: string, suffixes: string[]): boolean {
@@ -1302,4 +1315,98 @@ export async function cancelScan(env: Env): Promise<void> {
   )
     .bind(Date.now())
     .run();
+}
+
+/* ---------------- 存量数据修复（清洗规则升级后回刷旧行） ---------------- */
+
+/** 标题疑似半截：较长、无句末标点、以小写字母结尾（多为词中间被切） */
+function looksTruncatedTitle(t: string): boolean {
+  return t.length >= 40 && /[a-z]$/.test(t) && !/[。！？.!?…」”）)]$/.test(t);
+}
+
+function rowNeedsRepair(title: string, summary: string, valueLabel: string | null): boolean {
+  if (isBoilerplate(summary) || isBoilerplate(title)) return true;
+  if (looksTruncatedTitle(title)) return true;
+  if (summary && overlapsTitle(summary, title)) return true;
+  if (summary && summaryMinusTitle(summary, title).length < summary.length * 0.6) return true;
+  if (valueLabel != null && !valueLabel) return true;
+  if (/\\/.test(title + summary)) return true;
+  if (/\s[，。；：、！？]/.test(title + summary)) return true;
+  if (summary && /[，、；：,;:]$/.test(summary.trim())) return true;
+  return false;
+}
+
+/**
+ * 逐批修复存量 deals/news：按当前清洗规则重算标题/摘要/价值标签；
+ * 摘要为空或脏时回源抓详情页补正文段落。返回本批处理数与剩余待修数。
+ */
+export async function repairStoredData(
+  env: Env,
+  limit = 6,
+): Promise<{ processed: number; remaining: number; fixed: string[] }> {
+  const fixed: string[] = [];
+  let processed = 0;
+  const now = Date.now();
+
+  const { results: dealRows } = await env.DB.prepare(
+    "SELECT id, vendor_id, title, description, value_label, eligibility, source_url, evidence FROM deals ORDER BY id",
+  ).all<{ id: number; vendor_id: string; title: string; description: string; value_label: string; eligibility: string; source_url: string; evidence: string }>();
+  const { results: newsRows } = await env.DB.prepare(
+    "SELECT id, vendor_id, title, summary, source_url, evidence FROM news_items ORDER BY id",
+  ).all<{ id: number; vendor_id: string; title: string; summary: string; source_url: string; evidence: string }>();
+
+  const todoDeals = dealRows.filter((r) => rowNeedsRepair(r.title, r.description ?? "", r.value_label ?? ""));
+  const todoNews = newsRows.filter(
+    (r) => rowNeedsRepair(r.title, r.summary ?? "", null) || !(r.summary ?? "").trim(),
+  );
+  let remaining = todoDeals.length + todoNews.length;
+
+  const fetchDetail = async (url: string): Promise<{ title: string | null; segs: string[] }> => {
+    try {
+      const html = await fetchText(url);
+      return { title: extractPageTitle(html), segs: segments(htmlToText(html)) };
+    } catch {
+      return { title: null, segs: [] };
+    }
+  };
+
+  for (const r of todoDeals) {
+    if (processed >= limit) break;
+    processed++;
+    remaining--;
+    let title = dedupeTitleSelf(cleanText(r.title));
+    let description = pickSummary(title, [r.description ?? "", r.evidence ?? ""]);
+    let valueLabel = r.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${r.eligibility ?? ""}`);
+    if ((looksTruncatedTitle(title) || !description || !valueLabel) && r.source_url) {
+      const d = await fetchDetail(r.source_url);
+      title = fullerTitle(title, d.title);
+      description = pickSummary(title, [r.description ?? "", ...d.segs]) || description;
+      valueLabel = valueLabel || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${d.segs.join(" ")}`);
+    }
+    await env.DB.prepare(
+      "UPDATE deals SET title=?, description=?, value_label=?, updated_at=? WHERE id=?",
+    )
+      .bind(sanitizeText(title), sanitizeText(description), valueLabel, now, r.id)
+      .run();
+    fixed.push(`deal#${r.id} ${title.slice(0, 40)}`);
+  }
+
+  for (const r of todoNews) {
+    if (processed >= limit) break;
+    processed++;
+    remaining--;
+    let title = dedupeTitleSelf(cleanText(r.title));
+    let summary = pickSummary(title, [r.summary ?? "", r.evidence ?? ""]);
+    if ((looksTruncatedTitle(title) || !summary) && r.source_url) {
+      const d = await fetchDetail(r.source_url);
+      title = fullerTitle(title, d.title);
+      summary = pickSummary(title, [r.summary ?? "", ...d.segs]) || summary;
+    }
+    await env.DB.prepare("UPDATE news_items SET title=?, summary=?, updated_at=? WHERE id=?")
+      .bind(sanitizeText(title), sanitizeText(summary), now, r.id)
+      .run();
+    fixed.push(`news#${r.id} ${title.slice(0, 40)}`);
+  }
+
+  return { processed, remaining, fixed };
 }

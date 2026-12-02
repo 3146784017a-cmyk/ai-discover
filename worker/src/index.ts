@@ -25,6 +25,7 @@ import {
 cancelScan,
 processScanGroup,
 readSession,
+repairStoredData,
 SCAN_GROUPS,
 SELF_ORIGIN,
 startScan,
@@ -962,6 +963,13 @@ return json({ ok: true, reason: "stale step"});
 if (session.done.includes(group)) return json({ ok: true, reason: "stale step"});
 ctx.waitUntil(processScanGroup(env, runId, group, url.origin));
 return json({ ok: true});
+}
+
+if (path === "/api/repair" && req.method === "POST") {
+const b = await readJson(req).catch(() => ({}));
+const limit = Math.min(12, Math.max(1, Number(b.limit ?? 6) || 6));
+const result = await repairStoredData(env, limit);
+return json({ ok: true, ...result});
 }
 
 return json({ error: "not found"}, 404);
