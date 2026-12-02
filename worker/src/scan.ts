@@ -595,6 +595,13 @@ function overlapsTitle(text: string, title: string): boolean {
   const nt = normStr(text);
   const nb = normStr(title);
   if (nt.length >= 12 && (nb.includes(nt) || nt.includes(nb))) return true;
+  const wordsOf = (x: string) => x.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter((w) => w.length >= 4);
+  const tw = wordsOf(text);
+  if (tw.length >= 3) {
+    const titleWords = new Set(wordsOf(title));
+    const hit = tw.filter((w) => titleWords.has(w)).length;
+    if (hit / tw.length >= 0.7) return true;
+  }
   const norm = (x: string) => new Set(x.toLowerCase().replace(/[\s\p{P}]/gu, ""));
   const a = norm(text);
   const b = norm(title);
@@ -650,7 +657,7 @@ function completeTitleFromSegs(title: string, segs: string[]): string {
     const at = nseg.indexOf(prefix);
     if (at < 0) continue;
     const sentence = seg.split(/(?<=[。！？])|(?<=[.!?])\s+(?=[A-Z\u4e00-\u9fff])/)[0].trim();
-    const cand = truncateWords(dedupeTitleSelf(sentence), 120, false);
+    const cand = stripTitleSuffix(truncateWords(dedupeTitleSelf(cleanText(sentence)), 120, false));
     if (cand.length > core.length && norm(cand).includes(prefix.slice(0, 20))) return cand;
   }
   return title;
@@ -1613,9 +1620,13 @@ export async function cancelScan(env: Env): Promise<void> {
 
 /* ---------------- 存量数据修复（清洗规则升级后回刷旧行） ---------------- */
 
-/** 标题疑似半截：较长、无句末标点、以小写字母结尾（多为词中间被切） */
+/** 标题疑似半截：较长且末词像残词（≤4 字母）/连字符残尾/介词连词结尾——完整词结尾不误判，避免逐轮侵蚀 */
 function looksTruncatedTitle(t: string): boolean {
-  return t.length >= 40 && /[a-z]$/.test(t) && !/[。！？.!?…」”）)]$/.test(t);
+  if (t.length < 40 || !/[a-z]$/.test(t) || /[。！？.!?…」”）)]$/.test(t)) return false;
+  if (/-[a-z]{1,3}$/.test(t)) return true;
+  if (/\s(of|the|a|an|to|in|on|for|with|and|or|its|their|our|your|his|her)$/i.test(t)) return true;
+  const last = t.split(/\s+/).pop() ?? "";
+  return last.length <= 4;
 }
 
 /** 半截标题兜底：切掉残词并去掉尾随介词/连词，绝不留半词结尾 */
@@ -1636,6 +1647,7 @@ function rowNeedsRepair(title: string, summary: string, valueLabel: string | nul
   if (/\\/.test(title + summary)) return true;
   if (/\s[，。；：、！？]/.test(title + summary)) return true;
   if (summary && /[，、；：,;:]$/.test(summary.trim())) return true;
+  if (summary && summary.trim().length < 25) return true;
   return false;
 }
 
