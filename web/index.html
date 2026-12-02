@@ -26,6 +26,7 @@
         <div class="scan-progress" id="scanProgress" hidden>
           <div class="scan-progress-bar" id="scanProgressBar"></div>
         </div>
+        <div class="scan-groups" id="scanGroups" hidden></div>
       </div>
 
       <nav class="vendor-chips" id="vendorChips" aria-label="厂商筛选">
@@ -33,7 +34,7 @@
       </nav>
 
       <div class="section-head">
-        <h2 class="group-label">今日精选 · 编辑推荐</h2>
+        <h2 class="group-label">今日精选 <span class="accent-blue">· 编辑推荐</span></h2>
       </div>
       <div class="featured-wrap">
         <div class="featured" id="featured"></div>
@@ -86,7 +87,7 @@
       <div class="glass-card vault-level sweep-host" id="vaultLevel">
         <div class="level-top">
           <div>
-            <p class="level-name" id="levelName">见习猎手</p>
+            <p class="level-name"><svg class="level-egg" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="eggGold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe259"/><stop offset=".55" stop-color="#ffb340"/><stop offset="1" stop-color="#ff8a00"/></linearGradient></defs><path fill="url(#eggGold)" d="M12 2.6c2.9 0 5.7 4.7 5.7 9.5a5.7 5.7 0 1 1-11.4 0C6.3 7.3 9.1 2.6 12 2.6z"/><path fill="rgba(255,255,255,.55)" d="M9.2 9.2c.5-1.9 1.5-3.3 2.7-3.9.3-.2.7.1.6.5-.4 1.5-1.2 3-2.4 4.1-.3.3-.9-.1-.9-.7z"/></svg><span id="levelName">见习猎手</span></p>
             <p class="level-sub" id="levelSub">收藏、领取、阅读都能涨积分</p>
           </div>
           <div class="level-points"><strong id="pointsNum">0</strong><span>积分</span></div>
@@ -101,6 +102,7 @@
       <h2 class="group-label">厂商关注</h2>
       <p class="page-sub">关掉的厂商不会出现在「今日发现」里。</p>
       <div class="follow-list glass-card" id="followList"></div>
+      <p class="page-sub" style="margin-top:18px;text-align:center">厂商图标与商标归各厂商所有，本站仅作聚合展示；所有福利信息均链回官方来源核实。</p>
     </section>
   </main>
 
