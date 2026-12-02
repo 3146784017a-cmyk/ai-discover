@@ -1,0 +1,31 @@
+name: CI
+
+on:
+push:
+branches: [main]
+pull_request:
+
+jobs:
+check:
+runs-on: ubuntu-latest
+steps:
+- uses: actions/checkout@v4
+- uses: actions/setup-node@v4
+with:
+node-version: 20
+- name: Install
+run: npm ci || npm install
+- name: Typecheck
+run: npm run typecheck
+- name: Validate schema SQL
+run: |
+python3 - <<'PY'
+import sqlite3
+con = sqlite3.connect(':memory:')
+con.executescript(open('db/schema.sql').read())
+print('schema OK')
+PY
+- name: Secret scan (basic)
+run: |
+! grep -RInE '(sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z]*PRIVATE KEY-----)' \
+--exclude-dir=node_modules --exclude-dir=.git. || (echo '疑似密钥泄漏' && exit 1)
