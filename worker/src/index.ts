@@ -1,16 +1,17 @@
 /**
  * AI Discover Worker 入口：API 路由 + Cron 定时扫描。
  *
- * API（骨架）：
- * - GET  /api/deals?vendor=        福利列表（精选按 score 排序）
- * - GET  /api/news                 AI 大事列表
- * - GET  /api/resets               重置日历
- * - POST /api/scan                 触发扫描（限流：同一时间只跑一轮）
+ * API：
+ * - GET  /api/deals?vendor=        福利列表（精选按 score 排序，附 vendor_name/brand_color）
+ * - GET  /api/news                 AI 大事列表（附 vendor_name/brand_color）
+ * - GET  /api/resets               重置日历（附 vendor_name/brand_color）
+ * - POST /api/scan                 触发扫描（后台分批跑，返回 runId 供轮询）
+ * - POST /api/scan/step            扫描分批链式推进（Worker 自调用）
  * - GET  /api/scan/:id             扫描进度
  * - POST /api/state                登录用户状态（已读/收藏等）— TODO 接入鉴权
  */
 
-import { runScan, type Env } from "./scan";
+import { processScanBatch, SELF_ORIGIN, startScan, type Env } from "./scan";
 
 // 幂等建表：与 db/schema.sql 保持一致，冷启动时执行一次。
 const SCHEMA_SQL = `
@@ -35,6 +36,17 @@ function ensureSchema(env: Env): Promise<void> {
   return schemaReady;
 }
 
+/** running 超过 5 分钟视为卡死，自动回收为 failed（整轮扫描正常应在 2 分钟内完成） */
+const STALE_RUN_MS = 5 * 60_000;
+
+async function failStaleRun(env: Env, runId: number): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE scan_runs SET status='failed', finished_at=datetime('now'), error=COALESCE(error,'') || ' | stale run auto-failed (exceeded 5min)' WHERE id=? AND status='running'",
+  )
+    .bind(runId)
+    .run();
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -42,52 +54,91 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-async function handleApi(req: Request, env: Env): Promise<Response> {
+async function handleApi(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
 
   if (path === "/api/deals" && req.method === "GET") {
     const vendor = url.searchParams.get("vendor");
+    const base =
+      "SELECT d.*, v.name AS vendor_name, v.brand_color AS brand_color FROM deals d LEFT JOIN vendors v ON v.id = d.vendor_id WHERE d.status='active'";
     const q = vendor
-      ? env.DB.prepare(
-          "SELECT * FROM deals WHERE status='active' AND vendor_id=? ORDER BY score DESC, deadline ASC",
-        ).bind(vendor)
-      : env.DB.prepare(
-          "SELECT * FROM deals WHERE status='active' ORDER BY score DESC, deadline ASC",
-        );
+      ? env.DB.prepare(`${base} AND d.vendor_id=? ORDER BY d.score DESC, d.deadline ASC`).bind(vendor)
+      : env.DB.prepare(`${base} ORDER BY d.score DESC, d.deadline ASC`);
     const { results } = await q.all();
     return json({ deals: results });
   }
 
   if (path === "/api/news" && req.method === "GET") {
     const { results } = await env.DB.prepare(
-      "SELECT * FROM news_items ORDER BY created_at DESC LIMIT 100",
+      "SELECT n.*, v.name AS vendor_name, v.brand_color AS brand_color FROM news_items n LEFT JOIN vendors v ON v.id = n.vendor_id ORDER BY COALESCE(n.published_at, n.created_at) DESC LIMIT 100",
     ).all();
     return json({ news: results });
   }
 
   if (path === "/api/resets" && req.method === "GET") {
     const { results } = await env.DB.prepare(
-      "SELECT * FROM reset_rules ORDER BY vendor_id, product",
+      "SELECT r.*, v.name AS vendor_name, v.brand_color AS brand_color FROM reset_rules r LEFT JOIN vendors v ON v.id = r.vendor_id ORDER BY r.vendor_id, r.product",
     ).all();
     return json({ resets: results });
   }
 
   if (path === "/api/scan" && req.method === "POST") {
-    // 限流：已有一轮在跑则直接返回其进度，不重复启动
+    // 限流：已有一轮在跑（5 分钟内）则直接返回其进度，不重复启动
     const running = await env.DB.prepare(
-      "SELECT id FROM scan_runs WHERE status='running' ORDER BY id DESC LIMIT 1",
-    ).first<{ id: number }>();
-    if (running) return json({ runId: running.id, alreadyRunning: true });
-    const p = await runScan(env, "manual");
-    return json({ runId: p.runId, ...p });
+      "SELECT id, started_at FROM scan_runs WHERE status='running' ORDER BY id DESC LIMIT 1",
+    ).first<{ id: number; started_at: string }>();
+    if (running) {
+      const ageMs = Date.now() - Date.parse(`${running.started_at.replace(" ", "T")}Z`);
+      if (ageMs < STALE_RUN_MS) return json({ runId: running.id, alreadyRunning: true });
+      // 过期未完成的轮次标记失败，允许新扫描（自动回收卡死轮次）
+      await failStaleRun(env, running.id);
+    }
+    const runId = await startScan(env, "manual");
+    ctx.waitUntil(processScanBatch(env, runId, 0, url.origin));
+    return json({ runId, started: true });
+  }
+
+  // 扫描分批链式推进（Worker 自调用；仅当进度与请求批次一致时执行）
+  if (path === "/api/scan/step" && req.method === "POST") {
+    let body: { run?: number; from?: number } = {};
+    try {
+      body = await req.json();
+    } catch {
+      return json({ error: "bad json" }, 400);
+    }
+    if (!body.run || typeof body.from !== "number") return json({ error: "missing run/from" }, 400);
+    const row = await env.DB.prepare("SELECT status, vendors_done, started_at FROM scan_runs WHERE id=?")
+      .bind(body.run)
+      .first<{ status: string; vendors_done: number; started_at: string }>();
+    if (!row || row.status !== "running" || row.vendors_done !== body.from) {
+      return json({ ok: false, reason: "stale step" });
+    }
+    if (Date.now() - Date.parse(`${row.started_at.replace(" ", "T")}Z`) > STALE_RUN_MS) {
+      await failStaleRun(env, body.run);
+      return json({ ok: false, reason: "run exceeded total time budget" });
+    }
+    ctx.waitUntil(processScanBatch(env, body.run, body.from, url.origin));
+    return json({ ok: true });
   }
 
   const scanMatch = path.match(/^\/api\/scan\/(\d+)$/);
   if (scanMatch && req.method === "GET") {
-    const row = await env.DB.prepare("SELECT * FROM scan_runs WHERE id=?")
-      .bind(Number(scanMatch[1]))
-      .first();
+    const runId = Number(scanMatch[1]);
+    let row = await env.DB.prepare("SELECT * FROM scan_runs WHERE id=?")
+      .bind(runId)
+      .first<{ status: string; started_at: string }>();
+    // 轮询时自动回收卡死轮次：前端永远能看到终态，不会无限转圈
+    if (
+      row &&
+      row.status === "running" &&
+      Date.now() - Date.parse(`${row.started_at.replace(" ", "T")}Z`) > STALE_RUN_MS
+    ) {
+      await failStaleRun(env, runId);
+      row = await env.DB.prepare("SELECT * FROM scan_runs WHERE id=?")
+        .bind(runId)
+        .first<{ status: string; started_at: string }>();
+    }
     return row ? json(row) : json({ error: "not found" }, 404);
   }
 
@@ -100,11 +151,11 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname.startsWith("/api/")) {
       await ensureSchema(env);
-      return handleApi(req, env);
+      return handleApi(req, env, ctx);
     }
     // 静态资源由 [assets] 托管；SPA 回退到 index.html
     return new Response(null, { status: 404 });
@@ -113,6 +164,7 @@ export default {
   /** Cron：每天 04:00 UTC（12:00 Asia/Shanghai）自动扫描。 */
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
     await ensureSchema(env);
-    await runScan(env, "cron");
+    const runId = await startScan(env, "cron");
+    await processScanBatch(env, runId, 0, SELF_ORIGIN);
   },
 };
