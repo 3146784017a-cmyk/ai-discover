@@ -16,6 +16,8 @@ import { VENDORS, type SourceDef, type VendorDef } from "./sources";
 export interface Env {
   DB: D1Database;
   SCAN_TIMEZONE: string;
+  /** 自调用 Service Binding（独立 invocation 推进下一批；缺失时回退普通 fetch） */
+  SELF?: Fetcher;
 }
 
 /** Cron 链式调用的自调用源（手动扫描用请求自身的 origin） */
@@ -869,6 +871,16 @@ export async function processScanBatch(
   from: number,
   origin: string,
 ): Promise<void> {
+  // 批次认领锁：同一批次只允许一个 invocation 执行（45 秒 > 单批最长耗时）
+  const claim = await env.DB.prepare(
+    `UPDATE scan_runs SET step_claimed_at=datetime('now')
+     WHERE id=? AND status='running' AND vendors_done=?
+       AND (step_claimed_at IS NULL OR step_claimed_at < datetime('now','-45 seconds'))`,
+  )
+    .bind(runId, from)
+    .run();
+  if (claim.meta.changes !== 1) return;
+
   const batch = VENDORS.slice(from, from + BATCH_SIZE);
   const budget = { left: MAX_DETAIL_FETCHES_PER_BATCH };
   const errors: string[] = [];
@@ -902,13 +914,16 @@ export async function processScanBatch(
   }
 
   if (doneCount < VENDORS.length) {
-    // 链式推进下一批（新 invocation，独立 CPU/子请求预算）
+    // 链式推进下一批：优先 Service Binding 自调用（独立 invocation，不随当前 isolate 回收）
     try {
-      await fetch(`${origin}/api/scan/step`, {
+      const stepReq = new Request(`${origin}/api/scan/step`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ run: runId, from: doneCount }),
       });
+      const res = env.SELF ? await env.SELF.fetch(stepReq) : await fetch(stepReq);
+      const ack = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+      if (!ack?.ok) throw new Error(`step not accepted: HTTP ${res.status}`);
     } catch (e) {
       await env.DB.prepare(
         "UPDATE scan_runs SET status='failed', finished_at=datetime('now'), error=COALESCE(error,'') || ? WHERE id=?",
