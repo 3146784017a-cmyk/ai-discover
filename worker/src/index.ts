@@ -12,6 +12,29 @@
 
 import { runScan, type Env } from "./scan";
 
+// 幂等建表：与 db/schema.sql 保持一致，冷启动时执行一次。
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS vendors (id TEXT PRIMARY KEY, name TEXT NOT NULL, brand_color TEXT NOT NULL, icon_key TEXT, homepage TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS deals (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL REFERENCES vendors(id), title TEXT NOT NULL, summary TEXT NOT NULL, value_label TEXT, claim_url TEXT, source_url TEXT NOT NULL, evidence TEXT, deadline TEXT, score INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active', dedupe_key TEXT NOT NULL UNIQUE, fetched_at TEXT NOT NULL, first_seen_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS idx_deals_vendor_status ON deals(vendor_id, status);
+CREATE INDEX IF NOT EXISTS idx_deals_score ON deals(score DESC);
+CREATE TABLE IF NOT EXISTS news_items (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT REFERENCES vendors(id), title TEXT NOT NULL, summary TEXT NOT NULL, importance TEXT NOT NULL DEFAULT 'normal', source_url TEXT NOT NULL, evidence TEXT, published_at TEXT, dedupe_key TEXT NOT NULL UNIQUE, fetched_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS idx_news_created ON news_items(created_at DESC);
+CREATE TABLE IF NOT EXISTS reset_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL REFERENCES vendors(id), product TEXT NOT NULL, rule_text TEXT NOT NULL, reset_cycle TEXT NOT NULL, reset_time TEXT, quota_label TEXT, source_url TEXT NOT NULL, verified_at TEXT NOT NULL, UNIQUE(vendor_id, product));
+CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, display_name TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS user_states (user_id INTEGER NOT NULL REFERENCES users(id), item_type TEXT NOT NULL, item_id INTEGER NOT NULL, state TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (user_id, item_type, item_id));
+CREATE TABLE IF NOT EXISTS vendor_follows (user_id INTEGER NOT NULL REFERENCES users(id), vendor_id TEXT NOT NULL REFERENCES vendors(id), PRIMARY KEY (user_id, vendor_id));
+CREATE TABLE IF NOT EXISTS scan_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', vendors_done INTEGER NOT NULL DEFAULT 0, vendors_total INTEGER NOT NULL DEFAULT 0, deals_new INTEGER NOT NULL DEFAULT 0, deals_updated INTEGER NOT NULL DEFAULT 0, news_new INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL DEFAULT (datetime('now')), finished_at TEXT, error TEXT);
+`;
+
+let schemaReady: Promise<void> | null = null;
+function ensureSchema(env: Env): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = env.DB.exec(SCHEMA_SQL).then(() => undefined);
+  }
+  return schemaReady;
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -79,13 +102,17 @@ async function handleApi(req: Request, env: Env): Promise<Response> {
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname.startsWith("/api/")) return handleApi(req, env);
+    if (url.pathname.startsWith("/api/")) {
+      await ensureSchema(env);
+      return handleApi(req, env);
+    }
     // 静态资源由 [assets] 托管；SPA 回退到 index.html
     return new Response(null, { status: 404 });
   },
 
   /** Cron：每天 04:00 UTC（12:00 Asia/Shanghai）自动扫描。 */
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
+    await ensureSchema(env);
     await runScan(env, "cron");
   },
 };
