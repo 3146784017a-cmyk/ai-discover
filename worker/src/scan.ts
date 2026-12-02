@@ -1355,9 +1355,14 @@ export async function repairStoredData(
     "SELECT id, vendor_id, title, summary, source_url, evidence FROM news_items ORDER BY id",
   ).all<{ id: number; vendor_id: string; title: string; summary: string; source_url: string; evidence: string }>();
 
-  const todoDeals = dealRows.filter((r) => rowNeedsRepair(r.title, r.description ?? "", r.value_label ?? ""));
+  const attempted = new Set<string>(JSON.parse((await getMeta(env, "repair_attempted")) ?? "[]") as string[]);
+  const todoDeals = dealRows.filter(
+    (r) => !attempted.has(`d${r.id}`) && rowNeedsRepair(r.title, r.description ?? "", r.value_label ?? ""),
+  );
   const todoNews = newsRows.filter(
-    (r) => rowNeedsRepair(r.title, r.summary ?? "", null) || !(r.summary ?? "").trim(),
+    (r) =>
+      !attempted.has(`n${r.id}`) &&
+      (rowNeedsRepair(r.title, r.summary ?? "", null) || !(r.summary ?? "").trim()),
   );
   let remaining = todoDeals.length + todoNews.length;
 
@@ -1383,11 +1388,13 @@ export async function repairStoredData(
       description = pickSummary(title, [r.description ?? "", ...d.segs]) || description;
       valueLabel = valueLabel || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${d.segs.join(" ")}`);
     }
+    if (looksTruncatedTitle(title)) title = title.replace(/\s+\S+$/, "").trim();
     await env.DB.prepare(
       "UPDATE deals SET title=?, description=?, value_label=?, updated_at=? WHERE id=?",
     )
       .bind(sanitizeText(title), sanitizeText(description), valueLabel, now, r.id)
       .run();
+    attempted.add(`d${r.id}`);
     fixed.push(`deal#${r.id} ${title.slice(0, 40)}`);
   }
 
@@ -1402,11 +1409,14 @@ export async function repairStoredData(
       title = fullerTitle(title, d.title);
       summary = pickSummary(title, [r.summary ?? "", ...d.segs]) || summary;
     }
+    if (looksTruncatedTitle(title)) title = title.replace(/\s+\S+$/, "").trim();
     await env.DB.prepare("UPDATE news_items SET title=?, summary=?, updated_at=? WHERE id=?")
       .bind(sanitizeText(title), sanitizeText(summary), now, r.id)
       .run();
+    attempted.add(`n${r.id}`);
     fixed.push(`news#${r.id} ${title.slice(0, 40)}`);
   }
 
+  await setMeta(env, "repair_attempted", JSON.stringify([...attempted]));
   return { processed, remaining, fixed };
 }
