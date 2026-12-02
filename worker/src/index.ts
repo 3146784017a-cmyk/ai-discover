@@ -968,7 +968,7 @@ return json({ ok: true});
 if (path === "/api/repair" && req.method === "POST") {
 const b: Record<string, unknown> = await readJson(req).catch(() => ({}));
 const limit = Math.min(12, Math.max(1, Number(b.limit ?? 6) || 6));
-const result = await repairStoredData(env, limit);
+const result = await repairStoredData(env, limit, b.reset === true);
 return json({ ok: true, ...result});
 }
 

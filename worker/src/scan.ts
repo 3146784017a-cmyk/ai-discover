@@ -219,11 +219,11 @@ function looksLikeCode(s: string): boolean {
 
 /** 抓取样板残留（JS 提示/导航/页脚/文档索引等）：一律剥离，绝不入库充数 */
 const BOILERPLATE_RE =
-  /(you need to enable javascript|enable javascript to run|javascript is (required|disabled)|please enable|skip to (main )?content|skip navigation|fetch the complete documentation index|complete documentation index|llms\.txt|documentation index|use this file to discover|discover all available pages|before exploring further|back to top|all rights reserved|copyright ©|privacy policy|terms of (service|use)|cookie (policy|settings|preferences)|we use cookies|subscribe to (our|the) newsletter|sign up for (our|the) newsletter|follow us on|share this (page|article)|related (articles|posts|stories)|you may also like|recommended for you|read next|table of contents|on this page|edit this page|was this (page|article) helpful|last updated on|printed from|跳过导航|回到顶部|隐私政策|服务条款|版权所有|订阅我们的|相关文章|推荐阅读)/i;
+  /(you need to enable javascript|enable javascript to run|javascript is (required|disabled)|please enable|skip to (main )?content|skip navigation|fetch the complete documentation index|complete documentation index|llms\.txt|documentation index|use this file to discover|discover all available pages|before exploring further|copy (url|link) to clipboard|copy link|copied to clipboard|back to top|all rights reserved|copyright ©|privacy policy|terms of (service|use)|cookie (policy|settings|preferences)|we use cookies|subscribe to (our|the) newsletter|sign up for (our|the) newsletter|follow us on|share this (page|article)|related (articles|posts|stories)|you may also like|recommended for you|read next|table of contents|on this page|edit this page|was this (page|article) helpful|last updated on|printed from|跳过导航|回到顶部|隐私政策|服务条款|版权所有|订阅我们的|相关文章|推荐阅读)/i;
 
 /** 署名/分类样板行（如 "Engineering December 2, 2026 By Mistral"） */
 const BYLINE_RE =
-  /^(research|engineering|product|company|announcements?|news|blog|updates?|stories|perspectives?)\s+[a-z]+ \d{1,2}, \d{4}\s+by\s+\w+$/i;
+  /^(research|engineering|product|company|announcements?|news|blog|updates?|stories|perspectives?)\s+[a-z]+ \d{1,2}, \d{4}\s+by\s+\w+[\s.…]*$/i;
 
 function isBoilerplate(s: string): boolean {
   if (BOILERPLATE_RE.test(s)) return true;
@@ -485,6 +485,7 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
   t = t.replace(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+20\d{2}\s*/i, "");
   t = t.replace(/20\d{2}-\d{2}-\d{2}\s*(了解更多\s*>?)?\s*$/i, "").trim();
   t = t.replace(/^(20\d{2}-\d{2}-\d{2})\s+/, "");
+  t = t.replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*/, "");
   t = t.replace(/\s*(了解更多|查看详情|read more)\s*>?\s*$/i, "").trim();
   if (t.length > 70) {
     const cut = t.slice(25).search(/\s(Our|We|We're|We’re|Today|This|The|Introducing the)\s/);
@@ -557,12 +558,26 @@ function overlapsTitle(text: string, title: string): boolean {
  * 从候选段落里挑正文摘要：逐段剥离标题重复，取第一段剩余足够长且与标题
  * 不高度重叠的；全不合则留空（绝不拿标题或样板句充数）。
  */
+/** 标题核心（剥离列表页拼上的日期前缀），用于标题/摘要去重比较 */
+function titleCore(t: string): string {
+  return t
+    .replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*/, "")
+    .replace(/^[A-Z][a-z]+ \d{1,2}, \d{4}\s*[·\-—:：]?\s*/, "")
+    .trim();
+}
+
 function pickSummary(title: string, candidates: string[], max = 220): string {
+  const core = titleCore(title);
   for (const c of candidates) {
     if (!c || isBoilerplate(c)) continue;
-    const rest = summaryMinusTitle(c, title);
-    if (rest.length >= 20 && !overlapsTitle(rest, title)) return finishSummary(rest, max);
-    if (c.length >= 40 && !overlapsTitle(c, title) && rest.length >= 12) return finishSummary(rest, max);
+    const rest = summaryMinusTitle(c, core);
+    if (rest.length >= 20 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
+    if (c.length >= 40 && !overlapsTitle(c, core) && rest.length >= 12) return finishSummary(rest, max);
+  }
+  for (const c of candidates) {
+    if (!c || isBoilerplate(c)) continue;
+    const rest = summaryMinusTitle(c, core);
+    if (rest.length >= 12 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
   }
   return "";
 }
@@ -1326,9 +1341,10 @@ function looksTruncatedTitle(t: string): boolean {
 
 function rowNeedsRepair(title: string, summary: string, valueLabel: string | null): boolean {
   if (isBoilerplate(summary) || isBoilerplate(title)) return true;
+  if (titleCore(title) !== title.trim()) return true;
   if (looksTruncatedTitle(title)) return true;
-  if (summary && overlapsTitle(summary, title)) return true;
-  if (summary && summaryMinusTitle(summary, title).length < summary.length * 0.6) return true;
+  if (summary && overlapsTitle(summary, titleCore(title))) return true;
+  if (summary && summaryMinusTitle(summary, titleCore(title)).length < summary.length * 0.6) return true;
   if (valueLabel != null && !valueLabel) return true;
   if (/\\/.test(title + summary)) return true;
   if (/\s[，。；：、！？]/.test(title + summary)) return true;
@@ -1343,10 +1359,12 @@ function rowNeedsRepair(title: string, summary: string, valueLabel: string | nul
 export async function repairStoredData(
   env: Env,
   limit = 6,
+  reset = false,
 ): Promise<{ processed: number; remaining: number; fixed: string[] }> {
   const fixed: string[] = [];
   let processed = 0;
   const now = Date.now();
+  if (reset) await setMeta(env, "repair_attempted", "[]");
 
   const { results: dealRows } = await env.DB.prepare(
     "SELECT id, vendor_id, title, description, value_label, eligibility, source_url, evidence FROM deals ORDER BY id",
@@ -1379,7 +1397,7 @@ export async function repairStoredData(
     if (processed >= limit) break;
     processed++;
     remaining--;
-    let title = dedupeTitleSelf(cleanText(r.title));
+    let title = titleCore(dedupeTitleSelf(cleanText(r.title)));
     let description = pickSummary(title, [r.description ?? "", r.evidence ?? ""]);
     let valueLabel = r.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${r.eligibility ?? ""}`);
     if ((looksTruncatedTitle(title) || !description || !valueLabel) && r.source_url) {
@@ -1390,10 +1408,17 @@ export async function repairStoredData(
     }
     if (looksTruncatedTitle(title)) title = title.replace(/\s+\S+$/, "").trim();
     await env.DB.prepare(
-      "UPDATE deals SET title=?, description=?, value_label=?, updated_at=? WHERE id=?",
+      "UPDATE deals SET title=?, description=?, value_label=?, dedupe_key=?, updated_at=? WHERE id=?",
     )
-      .bind(sanitizeText(title), sanitizeText(description), valueLabel, now, r.id)
-      .run();
+      .bind(sanitizeText(title), sanitizeText(description), valueLabel, dedupeKey(r.vendor_id, title), now, r.id)
+      .run()
+      .catch(async () => {
+        await env.DB.prepare(
+          "UPDATE deals SET title=?, description=?, value_label=?, updated_at=? WHERE id=?",
+        )
+          .bind(sanitizeText(title), sanitizeText(description), valueLabel, now, r.id)
+          .run();
+      });
     attempted.add(`d${r.id}`);
     fixed.push(`deal#${r.id} ${title.slice(0, 40)}`);
   }
@@ -1402,7 +1427,7 @@ export async function repairStoredData(
     if (processed >= limit) break;
     processed++;
     remaining--;
-    let title = dedupeTitleSelf(cleanText(r.title));
+    let title = titleCore(dedupeTitleSelf(cleanText(r.title)));
     let summary = pickSummary(title, [r.summary ?? "", r.evidence ?? ""]);
     if ((looksTruncatedTitle(title) || !summary) && r.source_url) {
       const d = await fetchDetail(r.source_url);
@@ -1410,9 +1435,14 @@ export async function repairStoredData(
       summary = pickSummary(title, [r.summary ?? "", ...d.segs]) || summary;
     }
     if (looksTruncatedTitle(title)) title = title.replace(/\s+\S+$/, "").trim();
-    await env.DB.prepare("UPDATE news_items SET title=?, summary=?, updated_at=? WHERE id=?")
-      .bind(sanitizeText(title), sanitizeText(summary), now, r.id)
-      .run();
+    await env.DB.prepare("UPDATE news_items SET title=?, summary=?, dedupe_key=?, updated_at=? WHERE id=?")
+      .bind(sanitizeText(title), sanitizeText(summary), dedupeKey(r.vendor_id, title), now, r.id)
+      .run()
+      .catch(async () => {
+        await env.DB.prepare("UPDATE news_items SET title=?, summary=?, updated_at=? WHERE id=?")
+          .bind(sanitizeText(title), sanitizeText(summary), now, r.id)
+          .run();
+      });
     attempted.add(`n${r.id}`);
     fixed.push(`news#${r.id} ${title.slice(0, 40)}`);
   }
