@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>AI Discover — AI 福利雷达</title>
+  <meta name="description" content="聚合各家 AI 厂商可领取的免费额度、重置规则与 AI 大事，信息真实可查、直达官方。" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar glass">
+    <h1 class="section-title" id="sectionTitle">今日精选</h1>
+    <span class="egg-count" id="eggCount">今日 — 个鸡蛋</span>
+  </header>
+
+  <main id="app">
+    <!-- 今日发现 -->
+    <section class="page" id="page-discover" data-title="今日精选">
+      <div class="scan-card glass-card">
+        <button id="scanBtn" class="scan-btn" type="button">立刻扫一遍</button>
+        <span class="scan-meta" id="scanMeta">上次扫描 —</span>
+        <div class="scan-progress" id="scanProgress" hidden>
+          <div class="scan-progress-bar" id="scanProgressBar"></div>
+        </div>
+      </div>
+
+      <nav class="vendor-chips" id="vendorChips" aria-label="厂商筛选">
+        <span class="chip-capsule" id="chipCapsule" aria-hidden="true"></span>
+        <!-- chips 由 app.js 渲染：全部厂商 + 19 家 -->
+      </nav>
+
+      <h2 class="group-label">今日精选 · 编辑推荐</h2>
+      <div class="featured" id="featured"><!-- 精选轮播由 app.js 渲染 --></div>
+
+      <h2 class="group-label">待领取的蛋</h2>
+      <div class="card-list" id="dealList"><!-- 福利卡片由 app.js 渲染 --></div>
+    </section>
+
+    <!-- 重置日历 -->
+    <section class="page" id="page-resets" data-title="重置日历" hidden>
+      <div class="card-list" id="resetList"><!-- 重置规则由 app.js 渲染 --></div>
+    </section>
+
+    <!-- AI 大事 -->
+    <section class="page" id="page-news" data-title="AI 大事" hidden>
+      <div class="card-list" id="newsList"><!-- 新闻卡片由 app.js 渲染 --></div>
+    </section>
+
+    <!-- 我的蛋仓 -->
+    <section class="page" id="page-vault" data-title="我的蛋仓" hidden>
+      <div class="glass-card vault-level">
+        <p>登录后可同步收藏、已读与关注厂商。</p>
+        <button class="primary-btn" id="loginBtn" type="button">邮箱登录（即将上线）</button>
+      </div>
+      <h2 class="group-label">我的收藏</h2>
+      <div class="card-list" id="favoriteList">
+        <p class="empty-hint">还没有收藏。右滑福利或新闻卡片即可收藏。</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- 展开面板 -->
+  <div class="panel-scrim" id="panelScrim" hidden></div>
+  <article class="panel" id="panel" hidden>
+    <button class="panel-close" id="panelClose" type="button" aria-label="收起">⤡</button>
+    <div class="panel-body" id="panelBody"></div>
+    <a class="claim-btn" id="panelClaim" href="#" target="_blank" rel="noopener">去领取 →</a>
+  </article>
+
+  <!-- 底部液态玻璃标签栏 -->
+  <nav class="tabbar glass" aria-label="板块切换">
+    <button class="tab is-active" data-page="discover" type="button">今日发现</button>
+    <button class="tab" data-page="resets" type="button">重置日历</button>
+    <button class="tab" data-page="news" type="button">AI 大事</button>
+    <button class="tab" data-page="vault" type="button">我的蛋仓</button>
+  </nav>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
