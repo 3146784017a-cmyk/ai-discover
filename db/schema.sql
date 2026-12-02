@@ -1,107 +1,13 @@
--- AI Discover 数据库结构（D1 / SQLite）
--- 真实性原则：每条可发布内容必须有 source_url（官方来源）与 fetched_at（抓取时间）。
-
-PRAGMA foreign_keys = ON;
-
--- 厂商
-CREATE TABLE IF NOT EXISTS vendors (
-  id          TEXT PRIMARY KEY,           -- slug，如 'openai'、'gemini'
-  name        TEXT NOT NULL,              -- 显示名，如 'OpenAI / Codex'
-  brand_color TEXT NOT NULL,              -- 品牌定色（hex），全站统一
-  icon_key    TEXT,                       -- 前端图标键
-  homepage    TEXT,                       -- 官方主页
-  created_at  TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
--- 福利（可领取的鸡蛋）
-CREATE TABLE IF NOT EXISTS deals (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  vendor_id     TEXT NOT NULL REFERENCES vendors(id),
-  title         TEXT NOT NULL,
-  summary       TEXT NOT NULL,
-  value_label   TEXT,                     -- 价值徽章文案，如「最高15万元API额度」
-  claim_url     TEXT,                     -- 官方领取页（无公开领取页时回退 source_url）
-  source_url    TEXT NOT NULL,            -- 官方信息来源（必填，真实性门槛）
-  evidence      TEXT,                     -- 证据摘要（来源页关键句）
-  deadline      TEXT,                     -- 截止时间（ISO 8601），可空=长期
-  score         INTEGER NOT NULL DEFAULT 0, -- 精选评分 0-100
-  status        TEXT NOT NULL DEFAULT 'active', -- active | expired | removed
-  dedupe_key    TEXT NOT NULL UNIQUE,     -- 去重键（vendor + 规范化标题/活动 id）
-  fetched_at    TEXT NOT NULL,            -- 本轮抓取核实时间
-  first_seen_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_deals_vendor_status ON deals(vendor_id, status);
-CREATE INDEX IF NOT EXISTS idx_deals_score ON deals(score DESC);
-
--- AI 大事
-CREATE TABLE IF NOT EXISTS news_items (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  vendor_id     TEXT REFERENCES vendors(id), -- 可空=行业综合
-  title         TEXT NOT NULL,
-  summary       TEXT NOT NULL,
-  importance    TEXT NOT NULL DEFAULT 'normal', -- major | normal
-  source_url    TEXT NOT NULL,
-  evidence      TEXT,
-  published_at  TEXT,                     -- 来源发布时间
-  dedupe_key    TEXT NOT NULL UNIQUE,
-  fetched_at    TEXT NOT NULL,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE INDEX IF NOT EXISTS idx_news_created ON news_items(created_at DESC);
-
--- 额度重置规则
-CREATE TABLE IF NOT EXISTS reset_rules (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  vendor_id     TEXT NOT NULL REFERENCES vendors(id),
-  product       TEXT NOT NULL,            -- 产品/计划名
-  rule_text     TEXT NOT NULL,            -- 规则说明
-  reset_cycle   TEXT NOT NULL,            -- daily | weekly | monthly | one_time
-  reset_time    TEXT,                     -- 重置时刻（本地时区说明）
-  quota_label   TEXT,                     -- 额度量，如「每日 200 万 tokens」
-  source_url    TEXT NOT NULL,            -- 官方规则出处
-  verified_at   TEXT NOT NULL,            -- 最近核实时间
-  UNIQUE(vendor_id, product)
-);
-
--- 用户（收藏/已读同步需要；浏览免登录）
-CREATE TABLE IF NOT EXISTS users (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  email         TEXT NOT NULL UNIQUE,
-  display_name  TEXT,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
-);
-
--- 用户对条目的状态（已读/已领取/稍后/忽略/收藏）
-CREATE TABLE IF NOT EXISTS user_states (
-  user_id     INTEGER NOT NULL REFERENCES users(id),
-  item_type   TEXT NOT NULL,              -- deal | news
-  item_id     INTEGER NOT NULL,
-  state       TEXT NOT NULL,              -- read | claimed | snoozed | dismissed
-  favorite    INTEGER NOT NULL DEFAULT 0, -- 0/1 收藏独立于 state
-  updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
-  PRIMARY KEY (user_id, item_type, item_id)
-);
-
--- 厂商关注（蛋仓订阅开关）
-CREATE TABLE IF NOT EXISTS vendor_follows (
-  user_id   INTEGER NOT NULL REFERENCES users(id),
-  vendor_id TEXT NOT NULL REFERENCES vendors(id),
-  PRIMARY KEY (user_id, vendor_id)
-);
-
--- 扫描记录
-CREATE TABLE IF NOT EXISTS scan_runs (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  trigger       TEXT NOT NULL,            -- manual | cron | ci
-  status        TEXT NOT NULL DEFAULT 'running', -- running | done | failed
-  vendors_done  INTEGER NOT NULL DEFAULT 0,
-  vendors_total INTEGER NOT NULL DEFAULT 0,
-  deals_new     INTEGER NOT NULL DEFAULT 0,
-  deals_updated INTEGER NOT NULL DEFAULT 0,
-  news_new      INTEGER NOT NULL DEFAULT 0,
-  started_at    TEXT NOT NULL DEFAULT (datetime('now')),
-  finished_at   TEXT,
-  error         TEXT,
-  step_claimed_at TEXT                    -- 批次认领锁时间戳（防重复推进）
-);
+-- AI Discover D1 schema（与 worker/src/index.ts 的 SCHEMA_SQL 保持一致）
+CREATE TABLE IF NOT EXISTS vendors (id TEXT PRIMARY KEY, name TEXT NOT NULL, brand_color TEXT NOT NULL, homepage TEXT, created_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS deals (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'free_credit', description TEXT NOT NULL DEFAULT '', value_label TEXT NOT NULL DEFAULT '', eligibility TEXT NOT NULL DEFAULT '', claim_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', deadline_ms INTEGER, points INTEGER NOT NULL DEFAULT 10, has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, verified_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_deals_vendor ON deals(vendor_id);
+CREATE TABLE IF NOT EXISTS news_items (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'normal', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_news_date ON news_items(event_date DESC);
+CREATE TABLE IF NOT EXISTS reset_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, vendor_id TEXT NOT NULL, service TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '', rule_text TEXT NOT NULL, cycle TEXT NOT NULL, tz TEXT NOT NULL DEFAULT 'Asia/Shanghai', check_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', verified_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS item_states (item_type TEXT NOT NULL, item_id INTEGER NOT NULL, state TEXT NOT NULL, state_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_type, item_id));
+CREATE TABLE IF NOT EXISTS favorites (item_type TEXT NOT NULL, item_id INTEGER NOT NULL, PRIMARY KEY (item_type, item_id));
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS asks (id INTEGER PRIMARY KEY AUTOINCREMENT, item_type TEXT NOT NULL, item_id INTEGER NOT NULL, question TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS scan_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running', started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, error TEXT, step_claimed_at INTEGER, current_group TEXT);
