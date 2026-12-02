@@ -16,6 +16,11 @@ binding = "DB"
 database_name = "ai-discover"
 database_id = "d9b21976-c8ea-458d-8952-54d38b0e7cb7"
 
+# 自调用 Service Binding：扫描分批链式推进（独立 invocation，避免自 fetch 被 isolate 回收）
+[[services]]
+binding = "SELF"
+service = "ai-discover"
+
 # 定时扫描：每天 12:00 Asia/Shanghai = 04:00 UTC
 [triggers]
 crons = ["0 4 * * *"]
