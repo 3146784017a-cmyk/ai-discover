@@ -383,9 +383,22 @@ function favBadge() {
   return `<span class="fav-badge" aria-label="已收藏"><svg viewBox="0 0 24 24" width="10" height="10" aria-hidden="true"><path d="${STAR_PATH}" fill="currentColor"/></svg>已收藏</span>`;
 }
 
+/* 金色蛋图标（蛋仓等级卡，与空间版一致：金色渐变蛋 30px） */
+function goldEggSvg(size = 30) {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" focusable="false" style="display:block;flex:none"><defs><linearGradient id="goldEggGrad" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffe9a8"/><stop offset="45%" stop-color="#ffc93c"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient></defs><path d="M12 2.2c-3.4 0-6.8 5.4-6.8 10.1a6.8 6.8 0 0 0 13.6 0C18.8 7.6 15.4 2.2 12 2.2Z" fill="url(#goldEggGrad)"/><ellipse cx="9.2" cy="8.6" rx="1.7" ry="2.6" fill="rgba(255,255,255,0.55)" transform="rotate(-18 9.2 8.6)"/></svg>`;
+}
+
 function checkToggle(checked, ariaLabel, action, key) {
   return `<span class="check-toggle"><input type="checkbox" class="check-toggle-input" ${checked ? "checked" : ""} data-action="${action}" data-key="${esc(key)}" aria-label="${esc(ariaLabel)}"/><svg class="check-toggle-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.8 L10 17.4 L19 7.2"/></svg></span>`;
 }
+
+/* iOS 滑动开关（51×31，绿色开启态；蛋仓关注区与空间版一致） */
+function iosSwitch(checked, ariaLabel, action, key) {
+  return `<span class="ios-switch"><input type="checkbox" class="ios-switch-input" ${checked ? "checked" : ""} data-action="${action}" data-key="${esc(key)}" aria-label="${esc(ariaLabel)}"/><span class="ios-switch-knob" aria-hidden="true"></span></span>`;
+}
+
+/* 蛋仓关注列表的厂商集合与顺序（与空间版一致，共 19 家，含 Harness / 其他） */
+const SPACE_VENDOR_ORDER = ["openai", "google", "anthropic", "xai", "microsoft", "perplexity", "cursor", "github", "mistral", "doubao", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "baidu", "harness", "tencent", "other"];
 
 
 /* ===== 状态 ===== */
@@ -571,7 +584,11 @@ function scanSubText() {
   if (phase === "scanning") {
     const p = d?.scan_progress;
     const stage = SCAN_STAGES[state.scan.stage % SCAN_STAGES.length];
-    return p && p.total > 0 ? `已完成 ${p.done}/${p.total} 组 · ${stage}` : stage;
+    /* 首帧防矛盾：本地已进入扫描但后端新会话还没回传时，进度按 0 组算，
+       不沿用上一轮的 4/4（否则会出现「已完成 4/4 组 · 正在扫描」） */
+    const total = p && p.total > 0 ? p.total : 4;
+    const done = p && p.active ? p.done : 0;
+    return `已完成 ${done}/${total} 组 · ${stage}`;
   }
   return d?.last_scan_at != null ? `上次扫描 ${fmtDateTime(d.last_scan_at)}` : "点一下，雷达立刻联网核查";
 }
@@ -585,6 +602,16 @@ async function startScan() {
   };
   state.scan.phase = "scanning";
   state.scan.stage = 0;
+  /* 本地进度清零：新会话回传前显示 0/4 进行中，不沿用上一轮完成态 */
+  if (state.data?.scan_progress) {
+    state.data.scan_progress = {
+      ...state.data.scan_progress,
+      active: true,
+      finished: false,
+      done: 0,
+      groups: (state.data.scan_progress.groups ?? []).map((g) => ({ ...g, done: false })),
+    };
+  }
   syncScanStageTimer();
   render();
   try {
@@ -1155,11 +1182,14 @@ function scanControlHtml() {
 function scanGroupsHtml() {
   const p = state.data?.scan_progress;
   const groups = p?.groups ?? [];
-  if (!groups.length || (!p.active && !p.finished)) return "";
+  if (!groups.length || (!p.active && !p.finished && state.scan.phase !== "scanning")) return "";
+  /* 本地刚启动扫描、后端新会话未回传时：全部组按进行中（◐）显示，不沿用上一轮的 ✓ */
+  const justStarted = state.scan.phase === "scanning" && !p.active;
   const items = groups
     .map((g) => {
-      const mark = g.done ? "✓" : p.active ? "◐" : "✗";
-      const color = g.done ? "#1f7a33" : p.active ? "#0071e3" : "#d70015";
+      const done = justStarted ? false : g.done;
+      const mark = done ? "✓" : p.active || justStarted ? "◐" : "✗";
+      const color = done ? "#1f7a33" : p.active || justStarted ? "#0071e3" : "#d70015";
       return `<span class="glass-chip" style="font-size:11px"><span style="color:${color};font-weight:800" aria-hidden="true">${mark}</span> ${esc(g.label)}</span>`;
     })
     .join("");
@@ -1386,7 +1416,7 @@ function featuredHtml(d) {
       : "";
   return `<section class="group mt-6" aria-label="今日精选">
     <div class="flex items-center justify-between gap-3">
-      <p class="eyebrow" style="color:var(--link);letter-spacing:0.1em">今日精选 · 编辑推荐</p>
+      <h2 class="featured-head"><span class="featured-head-main">今日精选</span><span class="featured-head-sub"> · 编辑推荐</span></h2>
       ${deals.length > 1 ? `<div class="hidden gap-2 opacity-0 transition-opacity duration-300 group-hover:opacity-100 md:flex">
         <button type="button" class="carousel-arrow" data-action="featured-prev" ${carousel.active === 0 ? "disabled" : ""} aria-label="上一条精选"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M14.5 5 L8 12 L14.5 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <button type="button" class="carousel-arrow" data-action="featured-next" ${carousel.active === deals.length - 1 ? "disabled" : ""} aria-label="下一条精选"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9.5 5 L16 12 L9.5 19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -1450,15 +1480,20 @@ function dealCardHtml(deal, opts = {}) {
         : deal.state === "snoozed"
           ? "稍后提醒中"
           : "待领取";
-  const valueFooter = deal.value_label
-    ? `<div class="mt-4 flex items-end justify-between gap-4 border-t pt-3" style="border-color:${dk ? "rgba(255,255,255,0.16)" : "var(--border)"}">
+  /* 状态行（每张福利卡都有）：左=状态（待领取/已领取/已读…），右=价值徽章
+     （右下角，内含价值文案）+ 截止标签（长期有效/剩 X 截止）在其旁，与空间版一致 */
+  const deadlineLabel = expired
+    ? `<span class="text-[11.5px] font-semibold" style="color:${tdDk ?? "var(--dim)"}">已到期</span>`
+    : remain != null && remain > 0
+      ? `<span class="tnum text-[11.5px] font-semibold" style="color:${urgent ? (dk ? "#ffc46b" : "#b64400") : tdDk ?? "var(--dim)"}">◷ 剩 ${fmtCountdown(remain)} 截止</span>`
+      : `<span class="text-[11.5px] font-semibold" style="color:${tdDk ?? "var(--dim)"}">◷ 长期有效</span>`;
+  const valueFooter = `<div class="mt-4 flex items-center justify-between gap-4 border-t pt-3" style="border-color:${dk ? "rgba(255,255,255,0.16)" : "var(--border)"}">
         <p class="text-xs font-medium" style="color:${claimed ? (dk ? "#7ee2a0" : "var(--green)") : tdDk ?? "var(--dim)"}">${esc(statusText)}</p>
-        <div class="flex flex-col items-end gap-1">
-          <span class="text-[10px] font-semibold tracking-[0.18em]" style="color:${dk ? "rgba(255,255,255,0.5)" : "var(--faint)"}">价值</span>
-          <span class="tnum inline-flex items-center gap-1" style="border-radius:999px;padding:0.4rem 0.8rem;font-size:14px;font-weight:800;line-height:1.25;color:#ffffff;background:${esc(theme.badgeBg)};border:1px solid ${esc(theme.badgeBorder)};box-shadow:inset 0 1px 0 rgba(255,255,255,0.3)"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="${BOLT_PATH}" fill="currentColor"/></svg>${esc(deal.value_label)}</span>
+        <div class="flex flex-none items-center gap-2">
+          ${deal.value_label ? `<span class="tnum inline-flex items-center gap-1" style="border-radius:999px;padding:0.4rem 0.8rem;font-size:14px;font-weight:800;line-height:1.25;color:#ffffff;background:${esc(theme.badgeBg)};border:1px solid ${esc(theme.badgeBorder)};box-shadow:inset 0 1px 0 rgba(255,255,255,0.3)"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="${BOLT_PATH}" fill="currentColor"/></svg>${esc(deal.value_label)}</span>` : ""}
+          ${deadlineLabel}
         </div>
-      </div>`
-    : "";
+      </div>`;
   const showClearX = !!opts.clear && expired && !claimed && !isRead;
   const showDismissX = !showClearX && !!opts.dismiss && !claimed && !isRead;
   const swipeEnabled = showDismissX && !expired;
@@ -1471,12 +1506,7 @@ function dealCardHtml(deal, opts = {}) {
     : showDismissX
       ? cardX(`忽略这条福利：${deal.title}`, dk, `data-action="deal-x" data-id="${deal.id}" data-next="dismissed"`)
       : "";
-  const metaRow = `<div class="relative mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-      ${expired
-        ? `<span class="font-semibold tabular-nums" style="color:${tdDk ?? "var(--dim)"}">已过期</span>`
-        : remain != null
-          ? `<span class="font-semibold tabular-nums" style="color:${dk ? (urgent ? "#ff9d97" : "#ffffff") : urgent ? "var(--danger)" : "var(--text)"}">剩 ${fmtCountdown(remain)}</span>`
-          : `<span style="color:${tdDk ?? "var(--dim)"}">长期有效 · 无固定截止</span>`}
+  const metaRow = `<div class="deal-meta-row relative mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
       <span class="card-meta-detail" style="color:${tdDk ?? "var(--dim)"}">核实于 ${fmtDate(deal.verified_at)} · ${esc(deal.source_name ?? "")}</span>
       ${deal.source_url ? `<a class="card-meta-detail font-medium" style="color:${dk ? esc(theme.accent) : "var(--link)"}" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">来源</a>` : ""}
     </div>`;
@@ -1711,7 +1741,7 @@ function levelPanelHtml(d) {
     <span aria-hidden="true" style="position:absolute;width:170px;height:170px;right:-50px;top:-90px;border-radius:999px;filter:blur(42px);background:#5e5ce6;opacity:0.45"></span>
     <div class="relative">
       <div class="flex items-baseline justify-between">
-        <h2 class="card-title" style="color:#ffffff">${esc(level.name)}</h2>
+        <h2 class="card-title flex items-center gap-2" style="color:#ffffff">${goldEggSvg(30)}${esc(level.name)}</h2>
         <p class="tnum text-lg font-bold" style="color:#ffffff">${level.pts} 分</p>
       </div>
       <div class="mt-3 h-2.5 overflow-hidden rounded-full" style="background:rgba(255,255,255,0.14)">
@@ -1737,10 +1767,11 @@ function vaultHtml(d) {
   const favNews = d.favNews.map((x) => newsCardHtml(x, { favoriteSwipe: true })).join("");
   const claimed = d.claimedDeals.map((x) => dealCardHtml(x, {})).join("");
   const restoreRows = [...d.snoozedDeals, ...d.dismissedDeals].map(restoreRowHtml).join("");
-  const follows = data.vendors
+  const follows = SPACE_VENDOR_ORDER.map((key) => data.vendors.find((v) => v.key === key))
+    .filter(Boolean)
     .map(
       (v) =>
-        `<label class="glass-row flex min-h-11 cursor-pointer items-center gap-2.5 rounded-2xl px-4 text-sm">${checkToggle(data.follows[v.key] !== false, `关注 ${v.label}`, "follow", v.key)}${esc(v.label)}</label>`
+        `<label class="glass-row follow-row flex cursor-pointer items-center gap-2.5 rounded-2xl text-sm">${vendorBlock(brandFor(v.key, v.label), 30)}<span class="min-w-0 flex-1 truncate">${esc(v.label)}</span>${iosSwitch(data.follows[v.key] !== false, `关注 ${v.label}`, "follow", v.key)}</label>`
     )
     .join("");
   const keywords = data.keywords
@@ -1771,7 +1802,7 @@ function vaultHtml(d) {
     <div>
       <h3 class="card-title">关注的厂商</h3>
       <p class="caption mt-1">关掉的厂商，雷达就不再扫它，卡片也会隐藏。</p>
-      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">${follows}</div>
+      <div class="mt-3 grid grid-cols-1 gap-1.5 sm:grid-cols-2">${follows}</div>
     </div>
     <div>
       <h3 class="card-title">自定义关注关键词</h3>
@@ -1785,7 +1816,7 @@ function vaultHtml(d) {
     </div>
     <div class="apple-card p-5 text-sm leading-relaxed tx-dim">
       <h3 class="text-sm font-semibold tx-text">这个雷达怎么工作</h3>
-      <p class="mt-2">空间是面板，推送在外面：每天中午雷达自动联网扫描一遍关注的厂商，把新福利、快到期的活动和 AI 大事摆到这里；真有值得领的蛋或重磅消息时，Muse 会另外在主聊天和微信里提醒你，不用天天自己来刷。</p>
+      <p class="mt-2">网站是面板，推送在外面：每天中午雷达自动联网扫描一遍关注的厂商，把新福利、快到期的活动和 AI 大事摆到这里；真有值得领的蛋或重磅消息时，Muse 会另外在主聊天和微信里提醒你，不用天天自己来刷。</p>
     </div>
   </section>`;
 }
@@ -2036,7 +2067,7 @@ function sheetDealHtml(deal) {
       <div class="flex flex-wrap items-center gap-2">
         ${leftGroup}
         <button type="button" class="${bAsk}" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">问 AI</button>
-        <button type="button" class="btn-base btn-fav${deal.favorite ? " is-on" : ""}" data-action="favorite" data-kind="deal" data-id="${deal.id}" aria-label="${deal.favorite ? "取消收藏" : "收藏"}这条福利：${esc(deal.title)}" aria-pressed="${!!deal.favorite}">${deal.favorite ? "★ 已收藏" : "☆ 收藏"}</button>
+        <button type="button" class="${deal.favorite ? "btn-base btn-fav is-on" : dk ? BTN_ON_DARK : "btn-base btn-fav"}" data-action="favorite" data-kind="deal" data-id="${deal.id}" aria-label="${deal.favorite ? "取消收藏" : "收藏"}这条福利：${esc(deal.title)}" aria-pressed="${!!deal.favorite}">${deal.favorite ? "★ 已收藏" : "☆ 收藏"}</button>
       </div>
       ${!isRead && !claimed && !expired ? `<button type="button" class="${bSecondary} btn-read-thumb ml-auto" data-action="sheet-deal-state" data-id="${deal.id}" data-next="read" aria-label="标记已读：${esc(deal.title)}">已读</button>` : ""}
     </div>`;
@@ -2088,7 +2119,7 @@ function sheetNewsHtml(item) {
           ? `<button type="button" class="${bRestore}" data-action="sheet-news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>`
           : `<button type="button" class="${bDismiss}" data-action="sheet-news-state" data-id="${item.id}" data-next="dismissed" aria-label="忽略这条大事：${esc(item.title)}">忽略</button>`}
         <button type="button" class="${bAsk}" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">问 AI</button>
-        <button type="button" class="btn-base btn-fav${item.favorite ? " is-on" : ""}" data-action="favorite" data-kind="news" data-id="${item.id}" aria-label="${item.favorite ? "取消收藏" : "收藏"}这条大事：${esc(item.title)}" aria-pressed="${!!item.favorite}">${item.favorite ? "★ 已收藏" : "☆ 收藏"}</button>
+        <button type="button" class="${item.favorite ? "btn-base btn-fav is-on" : dark ? BTN_ON_DARK : "btn-base btn-fav"}" data-action="favorite" data-kind="news" data-id="${item.id}" aria-label="${item.favorite ? "取消收藏" : "收藏"}这条大事：${esc(item.title)}" aria-pressed="${!!item.favorite}">${item.favorite ? "★ 已收藏" : "☆ 收藏"}</button>
       </div>
       ${!isRead && !isDismissed ? `<button type="button" class="${bSecondary} btn-read-thumb ml-auto" data-action="sheet-news-state" data-id="${item.id}" data-next="read" aria-label="标记已读：${esc(item.title)}">已读</button>` : ""}
     </div>`;
@@ -2133,16 +2164,12 @@ function computeSignature(d) {
   return [
     state.tab,
     state.deferredVendor ?? "",
-    state.sort,
-    state.showExpired,
-    state.showNormalNews,
-    state.showReadZone,
     ids(d.featuredDeals),
     ids(d.listDeals),
     ids(d.fExpired),
     ids(d.fMainNews),
     ids(d.fNormalNews),
-    d.visibleResets.map((r) => r.key).join(",") + "|" + [...state.resetOpen].sort().join(","),
+    d.visibleResets.map((r) => r.key).join(","),
     ids(d.favDeals),
     ids(d.favNews),
     ids(d.claimedDeals),
@@ -2189,6 +2216,7 @@ function render() {
   </div>`;
   if (staticStagger) root.querySelectorAll(".stagger").forEach((el) => el.classList.add("stagger-static"));
   suppressRemindersReplay(d);
+  if (!tabChanged) root.querySelectorAll(".rise").forEach((el) => { el.style.animation = "none"; });
   if (!tabChanged) {
     const icon = root.querySelector(".tabbar-item.is-active .tabbar-icon");
     if (icon) icon.style.animation = "none";
@@ -2979,33 +3007,98 @@ function initSwipe(wrap) {
   setX(0);
 }
 
-/* ===== 重置卡展开/收起 ===== */
+/* ===== 重置卡展开/收起 =====
+   原地 DOM 切换 + 高度平滑动画，不走全量 render()：
+   全量重建会重放入场动画、看起来像整页刷新（空间版 React 只重渲染该卡） */
+
+function resetCardEl(key) {
+  return document.querySelector(`[data-reset-card="${CSS.escape(key)}"]`);
+}
+
+function animateResetDetail(card, open) {
+  const els = [card.querySelector(".reset-detail"), card.querySelector(".reset-progress")].filter(Boolean);
+  const clearInline = (el) => {
+    el.style.height = "";
+    el.style.overflow = "";
+    el.style.transition = "";
+    el.style.opacity = "";
+  };
+  if (open) {
+    card.classList.add("is-open");
+    els.forEach((el) => {
+      el.style.overflow = "hidden";
+      el.style.height = "0px";
+      el.style.opacity = "0";
+      requestAnimationFrame(() => {
+        el.style.transition = "height 0.32s ease, opacity 0.25s ease";
+        el.style.height = `${el.scrollHeight}px`;
+        el.style.opacity = "1";
+      });
+      const done = (e) => {
+        if (e.propertyName !== "height") return;
+        clearInline(el);
+        el.removeEventListener("transitionend", done);
+      };
+      el.addEventListener("transitionend", done);
+      setTimeout(() => clearInline(el), 430);
+    });
+  } else {
+    els.forEach((el) => {
+      el.style.overflow = "hidden";
+      el.style.height = `${el.scrollHeight}px`;
+      el.style.opacity = "1";
+      requestAnimationFrame(() => {
+        el.style.transition = "height 0.28s ease, opacity 0.2s ease";
+        el.style.height = "0px";
+        el.style.opacity = "0";
+      });
+      const done = (e) => {
+        if (e.propertyName !== "height") return;
+        clearInline(el);
+        el.removeEventListener("transitionend", done);
+      };
+      el.addEventListener("transitionend", done);
+      setTimeout(() => clearInline(el), 390);
+    });
+    setTimeout(() => card.classList.remove("is-open"), 300);
+  }
+}
+
+function setResetCardDom(card, key, open) {
+  const r = state.data?.resets.find((x) => x.key === key);
+  const preview = card.querySelector(".reset-preview");
+  if (preview && r) preview.textContent = open ? "完整规则已展开 · 点此收起" : r.rule_text;
+  const btn = card.querySelector(".reset-expand-btn");
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(open));
+    if (r) btn.setAttribute("aria-label", open ? `收起 ${r.service} 的完整规则` : `展开 ${r.service} 的完整规则`);
+    const svg = btn.querySelector("svg");
+    if (svg) svg.style.transform = open ? "rotate(180deg)" : "none";
+  }
+  animateResetDetail(card, open);
+}
 
 function toggleReset(key) {
-  if (state.resetOpen.has(key)) {
-    state.resetOpen.delete(key);
-  } else {
-    state.resetOpen.clear();
-    state.resetOpen.add(key);
+  const willOpen = !state.resetOpen.has(key);
+  for (const k of [...state.resetOpen]) {
+    if (k === key) continue;
+    state.resetOpen.delete(k);
+    const c = resetCardEl(k);
+    if (c) setResetCardDom(c, k, false);
   }
-  render();
+  if (willOpen) state.resetOpen.add(key);
+  else state.resetOpen.delete(key);
+  const card = resetCardEl(key);
+  if (card) setResetCardDom(card, key, willOpen);
+  if (state.data) lastSignature = computeSignature(derived());
 }
 
 function closeResetsDom() {
-  document.querySelectorAll("[data-reset-card].is-open").forEach((card) => {
-    card.classList.remove("is-open");
-    const key = card.dataset.resetCard;
-    const r = state.data?.resets.find((x) => x.key === key);
-    const preview = card.querySelector(".reset-preview");
-    if (preview && r) preview.textContent = r.rule_text;
-    const btn = card.querySelector(".reset-expand-btn");
-    if (btn) {
-      btn.setAttribute("aria-expanded", "false");
-      if (r) btn.setAttribute("aria-label", `展开 ${r.service} 的完整规则`);
-      const svg = btn.querySelector("svg");
-      if (svg) svg.style.transform = "none";
-    }
-  });
+  if (state.resetOpen.size === 0) return;
+  for (const k of [...state.resetOpen]) {
+    const c = resetCardEl(k);
+    if (c) setResetCardDom(c, k, false);
+  }
   state.resetOpen.clear();
   if (state.data) lastSignature = computeSignature(derived());
 }
@@ -3086,15 +3179,15 @@ document.addEventListener("click", (e) => {
         return;
       case "expired-toggle":
         state.showExpired = !state.showExpired;
-        render();
+        renderTabContent();
         return;
       case "normal-toggle":
         state.showNormalNews = !state.showNormalNews;
-        render();
+        renderTabContent();
         return;
       case "read-toggle":
         state.showReadZone = !state.showReadZone;
-        render();
+        renderTabContent();
         return;
       case "restore-deal":
         leaveCard(findCardEl(actionEl), () => setDealState(id, "pending"));
@@ -3103,8 +3196,7 @@ document.addEventListener("click", (e) => {
         toggleReset(actionEl.dataset.key);
         return;
       case "reset-shrink":
-        state.resetOpen.delete(actionEl.dataset.key);
-        render();
+        toggleReset(actionEl.dataset.key);
         return;
       case "keyword-remove":
         removeKeyword(actionEl.dataset.key);
@@ -3140,7 +3232,7 @@ document.addEventListener("change", (e) => {
   const t = e.target;
   if (t.id === "sortSelect") {
     state.sort = t.value;
-    render();
+    renderTabContent();
     return;
   }
   if (t.matches && t.matches('input[data-action="follow"]')) {

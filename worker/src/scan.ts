@@ -115,13 +115,57 @@ function decodeEntities(s: string): string {
     .replace(/&#x([0-9a-fA-F]+);/g, (_, n) => String.fromCodePoint(parseInt(n, 16)));
 }
 
+/** 中文标点空格修正：标点前不留空格、开括号后不留空格（修「支持 ，并」「还原 、」） */
+function fixPunctSpacing(s: string): string {
+  return s
+    .replace(/\s+([，。；：、！？）】》」』%])/g, "$1")
+    .replace(/([（【《「『])\s+/g, "$1")
+    .replace(/([\u4e00-\u9fff])\s+([，。；：、！？])/g, "$1$2");
+}
+
 function cleanText(s: string): string {
-  return decodeEntities(s)
-    .replace(/[\u200b\u200c\u200d\ufeff]/g, " ")
-    .replace(/\s+/g, " ")
-    .replace(/(\w)\s+'\s*(\w)/g, "$1'$2")
-    .replace(/(\w)\s+’\s*(\w)/g, "$1’$2")
-    .trim();
+  return fixPunctSpacing(
+    decodeEntities(s)
+      .replace(/[\u200b\u200c\u200d\ufeff]/g, " ")
+      .replace(/\\n/g, " ")
+      .replace(/\\(?=[^a-zA-Z0-9])/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/(\w)\s+'\s*(\w)/g, "$1'$2")
+      .replace(/(\w)\s+’\s*(\w)/g, "$1’$2")
+      .trim(),
+  );
+}
+
+/** 词边界截断：不留半词；正文截断加省略号，标题截断不加 */
+function truncateWords(s: string, max: number, ellipsis = true): string {
+  const t = s.trim();
+  if (t.length <= max) return t;
+  let cut = t.slice(0, max);
+  const sp = Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("，"), cut.lastIndexOf("。"), cut.lastIndexOf("、"));
+  if (sp > max * 0.5) cut = cut.slice(0, sp);
+  cut = cut.replace(/[\s,，、:：;；\-—]+$/, "").trim();
+  return ellipsis ? `${cut}…` : cut;
+}
+
+/** 标题自重复去重：同一短语在标题内重复出现两次时只留一份 */
+function dedupeTitleSelf(t: string): string {
+  const s = t.trim();
+  if (s.length < 12) return s;
+  const half = Math.floor(s.length / 2);
+  for (let len = half; len >= 6; len--) {
+    const head = s.slice(0, len).trim();
+    const rest = s.slice(len).replace(/^[\s·\-—:：,，、]+/, "").trim();
+    if (rest && head && rest.startsWith(head)) return head;
+    if (rest && head && head.startsWith(rest) && rest.length >= 6) return head;
+  }
+  const words = s.split(/\s+/);
+  if (words.length >= 6) {
+    const mid = Math.floor(words.length / 2);
+    const a = words.slice(0, mid).join(" ");
+    const b = words.slice(mid).join(" ");
+    if (a && b.startsWith(a)) return a;
+  }
+  return s;
 }
 
 /** 入库前统一清洗：解码实体 → 剥标签 → 再解码 → 合并撇号空格（防 &lt;img&gt; 式转义 HTML 漏网） */
@@ -136,6 +180,11 @@ function htmlToText(html: string): string {
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<nav[\s\S]*?<\/nav>/gi, " ")
+    .replace(/<footer[\s\S]*?<\/footer>/gi, " ")
+    .replace(/<header[\s\S]*?<\/header>/gi, " ")
+    .replace(/<aside[\s\S]*?<\/aside>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ");
   const dangling = noScript.search(/<script[\s>]/i);
   if (dangling >= 0) noScript = noScript.slice(0, dangling);
@@ -147,11 +196,15 @@ function htmlToText(html: string): string {
     .replace(/[\u200b\u200c\u200d\ufeff]/g, " ")
     .split("\n")
     .map((l) =>
-      l
-        .replace(/\s+/g, " ")
-        .replace(/(\w)\s+'\s*(\w)/g, "$1'$2")
-        .replace(/(\w)\s+’\s*(\w)/g, "$1’$2")
-        .trim(),
+      fixPunctSpacing(
+        l
+          .replace(/\\n/g, " ")
+          .replace(/\\(?=[^a-zA-Z0-9])/g, "")
+          .replace(/\s+/g, " ")
+          .replace(/(\w)\s+'\s*(\w)/g, "$1'$2")
+          .replace(/(\w)\s+’\s*(\w)/g, "$1’$2")
+          .trim(),
+      ),
     )
     .filter(Boolean)
     .join("\n");
@@ -164,13 +217,24 @@ function looksLikeCode(s: string): boolean {
   return symbols > 5;
 }
 
+/** 抓取样板残留（JS 提示/导航/页脚/文档索引等）：一律剥离，绝不入库充数 */
+const BOILERPLATE_RE =
+  /(you need to enable javascript|enable javascript to run|javascript is (required|disabled)|please enable|skip to (main )?content|skip navigation|fetch the complete documentation index|complete documentation index|llms\.txt|documentation index|back to top|all rights reserved|copyright ©|privacy policy|terms of (service|use)|cookie (policy|settings|preferences)|we use cookies|subscribe to (our|the) newsletter|sign up for (our|the) newsletter|follow us on|share this (page|article)|related (articles|posts|stories)|you may also like|recommended for you|read next|table of contents|on this page|edit this page|was this (page|article) helpful|last updated on|printed from|跳过导航|回到顶部|隐私政策|服务条款|版权所有|订阅我们的|相关文章|推荐阅读)/i;
+
+function isBoilerplate(s: string): boolean {
+  if (BOILERPLATE_RE.test(s)) return true;
+  if (/\\/.test(s)) return true;
+  if (/^(home|blog|news|docs|documentation|support|pricing|products|solutions|company|about|contact|login|sign in|get started)(\s*[|·\/]\s*\w+){2,}$/i.test(s.trim())) return true;
+  return false;
+}
+
 /** 切句：按行再按句末标点（英文句点需空格+大写，避免切断 9.9 / $0.01） */
 function segments(text: string): string[] {
   const out: string[] = [];
   for (const line of text.split("\n")) {
     for (const s of line.split(/(?<=[。！？；])\s*|(?<=[.!?;])\s+(?=[A-Z\u4e00-\u9fff"“])/)) {
-      const t = s.trim();
-      if (t.length >= 12 && t.length <= 320 && !looksLikeCode(t)) out.push(t);
+      const t = fixPunctSpacing(s.trim());
+      if (t.length >= 12 && t.length <= 320 && !looksLikeCode(t) && !isBoilerplate(t)) out.push(t);
     }
   }
   return out;
@@ -260,23 +324,25 @@ const GIFT_GUIDE_RE =
 
 /** 详情页完整标题优先：og:title 更长且与现标题共享足够实词时替换（修列表页截断标题） */
 function fullerTitle(current: string, pageTitle: string | null): string {
-  if (!pageTitle) return current;
-  const pt = pageTitle.trim().replace(/\s*[\\|]\s*[^\\|]{2,30}$/, "").trim();
-  if (pt.length <= current.length) return current;
+  if (!pageTitle) return dedupeTitleSelf(current);
+  const pt = dedupeTitleSelf(pageTitle.trim().replace(/\s*[\\|]\s*[^\\|]{2,30}$/, "").trim());
+  if (pt.length <= current.length) return dedupeTitleSelf(current);
   if (pt.toLowerCase().startsWith(current.toLowerCase().slice(0, 24))) return pt;
   const words = (s: string) =>
     new Set(s.toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter((w) => w.length >= 4));
   const cur = words(current);
   const shared = [...words(pt)].filter((w) => cur.has(w)).length;
-  return shared >= 3 ? pt : current;
+  return shared >= 3 ? pt : dedupeTitleSelf(current);
 }
 
 function pickEvidence(segs: string[], kw: RegExp): string | null {
-  const hit = segs.find((s) => kw.test(s) && !QUESTION_KW.test(s));
-  return hit ? hit.slice(0, 240) : null;
+  const hit = segs.find((s) => kw.test(s) && !QUESTION_KW.test(s) && !isBoilerplate(s));
+  return hit ? truncateWords(hit, 240) : null;
 }
 
 function extractValueLabel(t: string): string {
+  const pctOff = t.match(/(\d+(?:\.\d+)?)\s*%\s*(off|discount)/i) ?? t.match(/(\d+(?:\.\d+)?)\s*%\s*折扣/);
+  if (pctOff) return `${pctOff[1]}% 折扣`;
   const patterns = [
     /\$\s?[\d,]+(?:\.\d+)?\s*(?:credits?|USD|美元)?/i,
     /最高\s*[\d,]+(?:\.\d+)?\s*(?:万|亿)?\s*(?:元|美元|tokens?|额度)?/,
@@ -285,11 +351,17 @@ function extractValueLabel(t: string): string {
     /首月\s*[\d.]+\s*元/,
     /低至\s*[\d.]+\s*折/,
     /[\d.]+\s*折/,
-    /(限时免费|免费额度|免费试用|新用户免费|免费体验)/,
+    /[\d.]+\s*元\s*(?:代金券|优惠券|试用券)/,
+    /(限时免费|免费额度|免费试用|新用户免费|免费体验|每日免费额度|免费层)/,
+    /(每周用量|weekly (computer )?usage|weekly allowance)/i,
+    /(订阅包含|now includes|included in)/i,
   ];
   for (const p of patterns) {
     const m = t.match(p);
-    if (m && m[0].trim().length >= 2) return m[0].trim().slice(0, 24);
+    if (m && m[0].trim().length >= 2) {
+      const v = m[0].trim().slice(0, 24);
+      return /weekly|included/i.test(v) ? (/usage/i.test(v) ? "每周用量" : "订阅包含") : v;
+    }
   }
   return "";
 }
@@ -338,7 +410,7 @@ function extractEligibility(text: string): string {
       /(需|要求|仅限|面向|资格|验证|eligible|eligibility|students? only|new users? only|注册.*即可|账号即可)/i.test(s) &&
       !QUESTION_KW.test(s),
   );
-  return hit ? hit.slice(0, 160) : "";
+  return hit ? truncateWords(hit, 160) : "";
 }
 
 const MONTHS: Record<string, number> = {
@@ -418,7 +490,7 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
     }
   }
   t = t.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
-  return { title: t.trim(), publishedAt };
+  return { title: dedupeTitleSelf(t.trim()), publishedAt };
 }
 
 /** 从详情页提取 og:title / <title>（完整标题，优先于列表锚点截断标题） */
@@ -433,7 +505,7 @@ function extractPageTitle(html: string): string | null {
   }
   if (!t || t.length < 9) return null;
   t = t.replace(/\s*[|]\s*[^|]{2,40}$/, "").trim();
-  return t.length >= 9 ? t.slice(0, 120) : null;
+  return t.length >= 9 ? truncateWords(dedupeTitleSelf(t), 120, false) : null;
 }
 
 function extractPublishedMeta(html: string): string | null {
@@ -445,7 +517,7 @@ function extractPublishedMeta(html: string): string | null {
   return Number.isNaN(ts) ? null : new Date(ts).toISOString();
 }
 
-/** 摘要与标题分离：去掉摘要开头的标题重复部分 */
+/** 摘要与标题分离：去掉摘要中的标题重复（开头或内嵌子句），剩余太短则视为无摘要 */
 function summaryMinusTitle(desc: string, title: string): string {
   let s = desc.trim();
   const norm = (x: string) => x.toLowerCase().replace(/[\s\p{P}]/gu, "");
@@ -459,7 +531,35 @@ function summaryMinusTitle(desc: string, title: string): string {
     }
     if (j >= Math.min(20, tChars.length)) s = s.slice(i).replace(/^[\s:：·\-—,.，。]+/, "").trim();
   }
+  if (title.length >= 10 && s.includes(title)) {
+    s = s.replace(title, " ").replace(/\s+/g, " ").replace(/^[\s:：·\-—,.，。]+/, "").trim();
+  }
   return s;
+}
+
+/** 标题与正文高度重叠判定（规范化字符集 Jaccard ≥0.6 视为重复） */
+function overlapsTitle(text: string, title: string): boolean {
+  const norm = (x: string) => new Set(x.toLowerCase().replace(/[\s\p{P}]/gu, ""));
+  const a = norm(text);
+  const b = norm(title);
+  if (!a.size || !b.size) return false;
+  let inter = 0;
+  b.forEach((c) => { if (a.has(c)) inter++; });
+  return inter / b.size >= 0.85 && a.size <= b.size * 1.6;
+}
+
+/**
+ * 从候选段落里挑正文摘要：逐段剥离标题重复，取第一段剩余足够长且与标题
+ * 不高度重叠的；全不合则留空（绝不拿标题或样板句充数）。
+ */
+function pickSummary(title: string, candidates: string[], max = 220): string {
+  for (const c of candidates) {
+    if (!c || isBoilerplate(c)) continue;
+    const rest = summaryMinusTitle(c, title);
+    if (rest.length >= 20 && !overlapsTitle(rest, title)) return truncateWords(rest, max);
+    if (c.length >= 40 && !overlapsTitle(c, title) && rest.length >= 12) return truncateWords(rest, max);
+  }
+  return "";
 }
 
 function hostAllowed(hostname: string, suffixes: string[]): boolean {
@@ -508,9 +608,9 @@ function parseRss(xml: string): RawItem[] {
     const pub = tagText(b, "pubDate") || tagText(b, "dc:date");
     const pubTs = pub ? Date.parse(pub) : NaN;
     items.push({
-      title: title.slice(0, 120),
+      title: truncateWords(dedupeTitleSelf(title), 120, false),
       link,
-      desc: (tagText(b, "description") || tagText(b, "content:encoded")).slice(0, 600),
+      desc: truncateWords(tagText(b, "description") || tagText(b, "content:encoded"), 600),
       publishedAt: Number.isNaN(pubTs) ? null : new Date(pubTs).toISOString(),
     });
   }
@@ -524,9 +624,9 @@ function parseRss(xml: string): RawItem[] {
       const pub = tagText(b, "published") || tagText(b, "updated");
       const pubTs = pub ? Date.parse(pub) : NaN;
       items.push({
-        title: title.slice(0, 120),
+        title: truncateWords(dedupeTitleSelf(title), 120, false),
         link: linkM[1],
-        desc: tagText(b, "summary").slice(0, 600),
+        desc: truncateWords(tagText(b, "summary"), 600),
         publishedAt: Number.isNaN(pubTs) ? null : new Date(pubTs).toISOString(),
       });
     }
@@ -588,12 +688,12 @@ function extractChangelog(text: string, pageUrl: string): RawItem[] {
       const sp = title.lastIndexOf(" ", 70);
       title = title.slice(0, sp > 30 ? sp : 70);
     }
-    title = title.slice(0, 100);
+    title = truncateWords(dedupeTitleSelf(title), 100, false);
     if (!/^[A-Za-z\u4e00-\u9fff]/.test(title)) continue;
     items.push({
       title,
       link: pageUrl,
-      desc: chunk.slice(0, 300),
+      desc: truncateWords(chunk, 300),
       publishedAt: hits[i].date,
     });
   }
@@ -624,7 +724,9 @@ function makeDeal(partial: Omit<DealCand, "kind" | "points">): DealCand {
 
 function extractPromoDeals(text: string, pageUrl: string, vendor: VendorDef): DealCand[] {
   const deals: DealCand[] = [];
-  for (const seg of segments(text)) {
+  const segs = segments(text);
+  for (let si = 0; si < segs.length; si++) {
+    const seg = segs[si];
     if (!PROMO_STRONG.test(seg) || QUESTION_KW.test(seg)) continue;
     if (seg.length < 14) continue;
     if (/[|*`<>]/.test(seg)) continue;
@@ -640,22 +742,25 @@ function extractPromoDeals(text: string, pageUrl: string, vendor: VendorDef): De
     if (ci < 0) ci = 0;
     let title = clauses[ci] ?? seg.slice(0, 40);
     if (title.length < 10 && ci > 0) title = `${clauses[ci - 1]}，${title}`;
-    if (title.length > 44) title = title.slice(0, 44);
+    if (title.length > 44) title = truncateWords(title, 44, false);
+    title = dedupeTitleSelf(title);
     if (!/[a-zA-Z\u4e00-\u9fff]/.test(title) || /^\d/.test(title)) continue;
     if (deals.some((d) => titleSimilarity(d.title, title) >= 0.65)) continue;
     const idx = text.indexOf(seg);
     const ctx = idx >= 0 ? text.slice(Math.max(0, idx - 40), idx + seg.length + 140) : seg;
+    /* 描述取正文段落并剥离标题重复；本段剥完太短时用后续段落，取不到留空 */
+    const description = pickSummary(title, [seg, ...segs.slice(si + 1, si + 4)]);
     deals.push(
       makeDeal({
         vendorId: vendor.id,
         title,
-        description: seg.slice(0, 220),
-        valueLabel: extractValueLabel(seg),
+        description,
+        valueLabel: extractValueLabel(`${seg} ${ctx}`),
         eligibility: extractEligibility(ctx),
         claimUrl: pageUrl,
         sourceUrl: pageUrl,
         sourceName: vendor.name,
-        evidence: seg.slice(0, 240),
+        evidence: truncateWords(seg, 240),
         deadlineMs: deadlineMsOf(extractDeadline(ctx)),
       }),
     );
@@ -706,7 +811,7 @@ function extractReset(text: string, src: SourceDef, vendor: VendorDef): ResetCan
     key: `${vendor.id}-${slug}`,
     service: src.resetProduct,
     plan: "",
-    ruleText: seg.slice(0, 220),
+    ruleText: truncateWords(seg, 220),
     cycle,
     tz,
     checkUrl: "",
@@ -725,11 +830,11 @@ async function enrichDealFromDetail(
   let evidence = pickEvidence(segments(item.desc), DEAL_KW);
   let claimUrl = item.link;
   let deadline = extractDeadline(item.desc);
-  let summary = item.desc.slice(0, 220) || item.title;
+  let summary = pickSummary(item.title, segments(item.desc));
   let eligibility = extractEligibility(item.desc);
 
   let title = item.title;
-  if ((!evidence || !deadline || title.length >= 50) && budget.left > 0) {
+  if ((!evidence || !deadline || !summary || title.length >= 45) && budget.left > 0) {
     budget.left--;
     try {
       const html = await fetchText(item.link);
@@ -740,7 +845,7 @@ async function enrichDealFromDetail(
       deadline = deadline ?? extractDeadline(text);
       claimUrl = findClaimUrl(html, item.link, vendor) ?? item.link;
       if (!eligibility) eligibility = extractEligibility(text);
-      if (summary.length < 40 && segs.length) summary = segs.slice(0, 2).join(" ").slice(0, 220);
+      summary = pickSummary(title, [item.desc, ...segs]) || summary;
     } catch {
       // 详情页失败则退回条目证据；无证据则下方丢弃
     }
@@ -749,8 +854,8 @@ async function enrichDealFromDetail(
   return makeDeal({
     vendorId: vendor.id,
     title,
-    description: summary || evidence,
-    valueLabel: extractValueLabel(`${item.title} ${evidence}`),
+    description: summary,
+    valueLabel: extractValueLabel(`${title} ${evidence} ${summary} ${eligibility}`),
     eligibility,
     claimUrl,
     sourceUrl: item.link,
@@ -767,11 +872,11 @@ async function enrichNews(
   budget: { left: number },
 ): Promise<NewsCand> {
   let title = item.title;
-  let summary = summaryMinusTitle(item.desc, item.title);
+  let summary = pickSummary(item.title, segments(item.desc));
   let publishedAt = item.publishedAt;
-  let evidence = (item.desc || item.title).slice(0, 240);
+  let evidence = pickSummary(item.title, segments(item.desc), 240) || truncateWords(item.title, 240);
 
-  if ((summary.length < 20 || title.length >= 55) && budget.left > 0) {
+  if ((summary.length < 20 || title.length >= 45) && budget.left > 0) {
     budget.left--;
     try {
       const html = await fetchText(item.link);
@@ -781,13 +886,8 @@ async function enrichNews(
       const good = segs.find(
         (s) => s.length >= 40 && !looksLikeNav(s) && summaryMinusTitle(s, title).length >= 30,
       );
-      if (good) {
-        summary = summaryMinusTitle(good, title).slice(0, 220);
-        evidence = good.slice(0, 240);
-      } else if (summary.length >= 20) {
-        // 标题换成完整版后，按新标题重算摘要分离，避免摘要残留标题片段
-        summary = summaryMinusTitle(item.desc, title).slice(0, 220);
-      }
+      summary = pickSummary(title, [item.desc, ...segs]) || summary;
+      if (good) evidence = truncateWords(good, 240);
     } catch {
       // 详情页失败则保留列表摘要（可为空，不复制标题充数）
     }
@@ -801,7 +901,7 @@ async function enrichNews(
   return {
     vendorId: vendor.id,
     title,
-    summary: summary.slice(0, 220),
+    summary: truncateWords(summary, 220),
     level,
     sourceUrl: item.link,
     sourceName: vendor.name,
