@@ -37,9 +37,7 @@ import { VENDORS} from "./sources";
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS vendors (id TEXT PRIMARY KEY, name TEXT NOT NULL, brand_color TEXT NOT NULL, homepage TEXT, created_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS deals (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'free_credit', description TEXT NOT NULL DEFAULT '', value_label TEXT NOT NULL DEFAULT '', eligibility TEXT NOT NULL DEFAULT '', claim_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', deadline_ms INTEGER, points INTEGER NOT NULL DEFAULT 10, has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, verified_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS idx_deals_vendor ON deals(vendor_id);
 CREATE TABLE IF NOT EXISTS news_items (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'normal', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS idx_news_date ON news_items(event_date DESC);
 CREATE TABLE IF NOT EXISTS reset_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, vendor_id TEXT NOT NULL, service TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '', rule_text TEXT NOT NULL, cycle TEXT NOT NULL, tz TEXT NOT NULL DEFAULT 'Asia/Shanghai', check_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', verified_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS item_states (item_type TEXT NOT NULL, item_id INTEGER NOT NULL, state TEXT NOT NULL, state_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_type, item_id));
 CREATE TABLE IF NOT EXISTS favorites (item_type TEXT NOT NULL, item_id INTEGER NOT NULL, PRIMARY KEY (item_type, item_id));
@@ -66,41 +64,61 @@ const cols = await env.DB.prepare("PRAGMA table_info(deals)").all<{ name: string
 const names = new Set(cols.results.map((c) => c.name));
 if (names.size && names.has("score")) {
 const now = Date.now();
-await env.DB.exec(`
-CREATE TABLE deals_new (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'free_credit', description TEXT NOT NULL DEFAULT '', value_label TEXT NOT NULL DEFAULT '', eligibility TEXT NOT NULL DEFAULT '', claim_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', deadline_ms INTEGER, points INTEGER NOT NULL DEFAULT 10, has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, verified_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
-INSERT INTO deals_new (id, vendor_id, title, description, value_label, claim_url, source_url, evidence, points, dedupe_key, discovered_at, verified_at, updated_at)
+// 先留存旧 deadline（ISO 文本），迁移后换算成 deadline_ms，避免截止信息丢失
+const oldDeadlines = names.has("deadline")
+? (await env.DB.prepare("SELECT id, deadline FROM deals WHERE deadline IS NOT NULL AND deadline <> ''").all<{ id: number; deadline: string}>()).results
+: [];
+await env.DB.batch([
+env.DB.prepare("DROP TABLE IF EXISTS deals_new"),
+env.DB.prepare("CREATE TABLE deals_new (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'free_credit', description TEXT NOT NULL DEFAULT '', value_label TEXT NOT NULL DEFAULT '', eligibility TEXT NOT NULL DEFAULT '', claim_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', deadline_ms INTEGER, points INTEGER NOT NULL DEFAULT 10, has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, verified_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)"),
+env.DB.prepare(`INSERT INTO deals_new (id, vendor_id, title, description, value_label, claim_url, source_url, evidence, points, dedupe_key, discovered_at, verified_at, updated_at)
 SELECT id, vendor_id, title, summary, COALESCE(value_label,''), COALESCE(claim_url,''), source_url, COALESCE(evidence,''),
 CASE WHEN score>=80 THEN 40 WHEN score>=60 THEN 30 WHEN score>=45 THEN 20 ELSE 10 END,
-dedupe_key, ${now}, ${now}, ${now} FROM deals;
-DROP TABLE deals;
-ALTER TABLE deals_new RENAME TO deals;
-`);
+dedupe_key, ${now}, ${now}, ${now} FROM deals`),
+env.DB.prepare("DROP TABLE deals"),
+env.DB.prepare("ALTER TABLE deals_new RENAME TO deals"),
+]);
 // 旧 deadline（ISO 日期）→ deadline_ms
-const { results} = await env.DB.prepare("SELECT id, dedupe_key FROM deals").all<{ id: number; dedupe_key: string}>();
-void results;
+const dlStmts = oldDeadlines
+.map((r: { id: number; deadline: string}) => ({ id: r.id, ms: Date.parse(r.deadline) }))
+.filter((r: { id: number; ms: number}) => Number.isFinite(r.ms))
+.map((r: { id: number; ms: number}) => env.DB.prepare("UPDATE deals SET deadline_ms=? WHERE id=?").bind(r.ms, r.id));
+if (dlStmts.length) await env.DB.batch(dlStmts);
 }
 const rcols = await env.DB.prepare("PRAGMA table_info(reset_rules)").all<{ name: string}>();
 const rnames = new Set(rcols.results.map((c) => c.name));
 if (rnames.size && rnames.has("product")) {
-await env.DB.exec(`
-CREATE TABLE reset_new (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, vendor_id TEXT NOT NULL, service TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '', rule_text TEXT NOT NULL, cycle TEXT NOT NULL, tz TEXT NOT NULL DEFAULT 'Asia/Shanghai', check_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', verified_at INTEGER NOT NULL DEFAULT 0);
-INSERT INTO reset_new (id, key, vendor_id, service, rule_text, cycle, source_url, verified_at)
-SELECT id, vendor_id || '-' || lower(replace(product,' ','-')), vendor_id, product, rule_text, reset_cycle, source_url, 0 FROM reset_rules;
-DROP TABLE reset_rules;
-ALTER TABLE reset_new RENAME TO reset_rules;
-`);
+await env.DB.batch([
+env.DB.prepare("DROP TABLE IF EXISTS reset_new"),
+env.DB.prepare("CREATE TABLE reset_new (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, vendor_id TEXT NOT NULL, service TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '', rule_text TEXT NOT NULL, cycle TEXT NOT NULL, tz TEXT NOT NULL DEFAULT 'Asia/Shanghai', check_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', verified_at INTEGER NOT NULL DEFAULT 0)"),
+env.DB.prepare(`INSERT INTO reset_new (id, key, vendor_id, service, rule_text, cycle, source_url, verified_at)
+SELECT id, vendor_id || '-' || lower(replace(product,' ','-')), vendor_id, product, rule_text, reset_cycle, source_url, 0 FROM reset_rules`),
+env.DB.prepare("DROP TABLE reset_rules"),
+env.DB.prepare("ALTER TABLE reset_new RENAME TO reset_rules"),
+]);
 }
 const ncols = await env.DB.prepare("PRAGMA table_info(news_items)").all<{ name: string}>();
 const nnames = new Set(ncols.results.map((c) => c.name));
 if (nnames.size && nnames.has("importance")) {
 const now = Date.now();
-await env.DB.exec(`
-CREATE TABLE news_new (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'normal', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
-INSERT INTO news_new (id, vendor_id, title, summary, level, source_url, evidence, event_date, dedupe_key, discovered_at, updated_at)
-SELECT id, vendor_id, title, summary, CASE WHEN importance='major' THEN 'major' ELSE 'normal' END, source_url, COALESCE(evidence,''), COALESCE(substr(published_at,1,10), substr(created_at,1,10), ''), dedupe_key, ${now}, ${now} FROM news_items;
-DROP TABLE news_items;
-ALTER TABLE news_new RENAME TO news_items;
-`);
+await env.DB.batch([
+env.DB.prepare("DROP TABLE IF EXISTS news_new"),
+env.DB.prepare("CREATE TABLE news_new (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'normal', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)"),
+env.DB.prepare(`INSERT INTO news_new (id, vendor_id, title, summary, level, source_url, evidence, event_date, dedupe_key, discovered_at, updated_at)
+SELECT id, vendor_id, title, summary, CASE WHEN importance='major' THEN 'major' ELSE 'normal' END, source_url, COALESCE(evidence,''), COALESCE(substr(published_at,1,10), substr(created_at,1,10), ''), dedupe_key, ${now}, ${now} FROM news_items`),
+env.DB.prepare("DROP TABLE news_items"),
+env.DB.prepare("ALTER TABLE news_new RENAME TO news_items"),
+]);
+}
+// scan_runs 旧表补列（分组扫描的认领锁与当前组）
+const scols = await env.DB.prepare("PRAGMA table_info(scan_runs)").all<{ name: string}>();
+const snames = new Set(scols.results.map((c) => c.name));
+if (snames.size) {
+if (!snames.has("step_claimed_at")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN step_claimed_at INTEGER;");
+if (!snames.has("current_group")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN current_group TEXT;");
+if (!snames.has("trigger")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual';");
+if (!snames.has("error")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN error TEXT;");
+if (!snames.has("finished_at")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN finished_at INTEGER;");
 }
 // 厂商 ID 改名（与空间版 key 对齐）
 for (const [oldId, newId] of Object.entries(VENDOR_ID_RENAMES)) {
@@ -369,15 +387,26 @@ VALUES (?,?,?,?,?,?,?, 'seed',?,?,?)`,
 await env.DB.batch(stmts);
 }
 
+const INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS idx_deals_vendor ON deals(vendor_id);
+CREATE INDEX IF NOT EXISTS idx_news_date ON news_items(event_date DESC);
+`;
+
 let schemaReady: Promise<void> | null = null;
 function ensureSchema(env: Env): Promise<void> {
 if (!schemaReady) {
 schemaReady = (async () => {
+// 先只建表（不建索引）：旧表缺新列时建索引会整批失败，必须迁移后再建索引
 await env.DB.exec(SCHEMA_SQL);
 await migrateOldSchema(env);
 await env.DB.exec(SCHEMA_SQL);
+await env.DB.exec(INDEX_SQL);
 await seedData(env);
 })();
+// 失败时清掉缓存的 rejected promise，允许下一次请求重试，而不是永久 1101
+schemaReady.catch(() => {
+schemaReady = null;
+});
 }
 return schemaReady;
 }
@@ -514,7 +543,7 @@ kind: d.kind as string,
 description: d.description as string,
 value_label: d.value_label as string,
 eligibility: d.eligibility as string,
-claim_url: d.claim_url as string,
+claim_link: d.claim_url as string,
 source_url: d.source_url as string,
 source_name: d.source_name as string,
 expires_at: (d.deadline_ms as number | null)?? null,
@@ -622,7 +651,8 @@ rule_text: r.rule_text as string,
 cycle: r.cycle as string,
 tz: r.tz as string,
 check_url: r.check_url as string,
-source_url: r.source_url as string,
+usage_url: r.check_url as string,
+rule_source_url: r.source_url as string,
 source_name: r.source_name as string,
 verified_at: r.verified_at as number,
 })),
