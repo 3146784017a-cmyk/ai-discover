@@ -102,5 +102,6 @@ CREATE TABLE IF NOT EXISTS scan_runs (
   news_new      INTEGER NOT NULL DEFAULT 0,
   started_at    TEXT NOT NULL DEFAULT (datetime('now')),
   finished_at   TEXT,
-  error         TEXT
+  error         TEXT,
+  step_claimed_at TEXT                    -- 批次认领锁时间戳（防重复推进）
 );
