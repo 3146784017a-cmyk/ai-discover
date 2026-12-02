@@ -1,0 +1,22 @@
+name: Scheduled Scan (backup)
+
+# 主扫描由 Cloudflare Cron 触发；此工作流为备份通道：
+# 当 Worker Cron 异常时，可手动或定时调用线上扫描接口。
+on:
+schedule:
+- cron: "30 4 * * *" # 每天 12:30 Asia/Shanghai（主扫描后 30 分钟兜底）
+workflow_dispatch:
+
+jobs:
+scan:
+runs-on: ubuntu-latest
+steps:
+- name: Trigger scan API
+env:
+SITE_URL: ${{ vars.SITE_URL}} # 仓库变量：线上站点地址，如 https://ai-discover.example.com
+run: |
+if [ -z "$SITE_URL"]; then
+echo "SITE_URL 未配置，跳过（部署后在仓库 Settings → Variables 中设置）"
+exit 0
+fi
+curl -fsS -X POST "$SITE_URL/api/scan" || echo "扫描触发失败，请检查站点状态"
