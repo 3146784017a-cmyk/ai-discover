@@ -2119,7 +2119,7 @@ function sheetNewsHtml(item) {
           ? `<button type="button" class="${bRestore}" data-action="sheet-news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>`
           : `<button type="button" class="${bDismiss}" data-action="sheet-news-state" data-id="${item.id}" data-next="dismissed" aria-label="忽略这条大事：${esc(item.title)}">忽略</button>`}
         <button type="button" class="${bAsk}" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">问 AI</button>
-        <button type="button" class="${item.favorite ? "btn-base btn-fav is-on" : dark ? BTN_ON_DARK : "btn-base btn-fav"}" data-action="favorite" data-kind="news" data-id="${item.id}" aria-label="${item.favorite ? "取消收藏" : "收藏"}这条大事：${esc(item.title)}" aria-pressed="${!!item.favorite}">${item.favorite ? "★ 已收藏" : "☆ 收藏"}</button>
+        <button type="button" class="${item.favorite ? "btn-base btn-fav is-on" : dk ? BTN_ON_DARK : "btn-base btn-fav"}" data-action="favorite" data-kind="news" data-id="${item.id}" aria-label="${item.favorite ? "取消收藏" : "收藏"}这条大事：${esc(item.title)}" aria-pressed="${!!item.favorite}">${item.favorite ? "★ 已收藏" : "☆ 收藏"}</button>
       </div>
       ${!isRead && !isDismissed ? `<button type="button" class="${bSecondary} btn-read-thumb ml-auto" data-action="sheet-news-state" data-id="${item.id}" data-next="read" aria-label="标记已读：${esc(item.title)}">已读</button>` : ""}
     </div>`;
