@@ -1009,6 +1009,7 @@ function closeReminders() {
     await refresh();
   };
   if (isReducedMotion()) {
+    render();
     doDismiss();
     return;
   }
@@ -1021,6 +1022,8 @@ function closeReminders() {
   render();
   setTimeout(async () => {
     state.remindersLeaving = false;
+    /* 立即渲染移除面板（本地时间戳已落，derived 会隐藏），不等网络往返 */
+    render();
     await doDismiss();
   }, 260);
 }
