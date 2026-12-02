@@ -229,6 +229,12 @@ function isBoilerplate(s: string): boolean {
   if (BOILERPLATE_RE.test(s)) return true;
   if (BYLINE_RE.test(s.trim())) return true;
   if (s.length <= 90 && /\b(january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}, \d{4}\s+by\s+/i.test(s)) return true;
+  if (/\b\d+\s*minute read\b/i.test(s)) return true;
+  if (s.length < 60) {
+    const navHits = (s.match(/登录|注册|控制台|开放平台|首页|定价|社区|sign in|log in/gi) ?? []).length;
+    if (navHits >= 2) return true;
+    if (/^(en|中文|english)\s*(登录|sign in)/i.test(s.trim())) return true;
+  }
   if (/\\/.test(s)) return true;
   if (/^(home|blog|news|docs|documentation|support|pricing|products|solutions|company|about|contact|login|sign in|get started)(\s*[|·\/]\s*\w+){2,}$/i.test(s.trim())) return true;
   return false;
@@ -476,6 +482,16 @@ function deadlineMsOf(iso: string | null): number | null {
 }
 
 /** 列表锚点标题清洗：去分类/日期前缀与尾随日期，在摘要起始处或词边界截断 */
+/** 标题尾巴清洗：去站点后缀（| 品牌 / - X Changelog / Back 等列表页拼缀） */
+function stripTitleSuffix(t: string): string {
+  let out = t.trim();
+  const pipe = out.indexOf(" | ");
+  if (pipe >= 12) out = out.slice(0, pipe).trim();
+  out = out.replace(/\s*[-—]\s*[^-—]{2,40}\b(changelog|blog|news|newsroom|research|docs|documentation)\s*$/i, "").trim();
+  out = out.replace(/\s*[-—]\s*(back|返回)\s*$/i, "").trim();
+  return out;
+}
+
 function cleanTitle(raw: string): { title: string; publishedAt: string | null } {
   let t = raw;
   const publishedAt = parseDateLoose(t);
@@ -497,7 +513,7 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
     }
   }
   t = t.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
-  return { title: dedupeTitleSelf(t.trim()), publishedAt };
+  return { title: stripTitleSuffix(dedupeTitleSelf(t.trim())), publishedAt };
 }
 
 /** 从详情页提取 og:title / <title>（完整标题，优先于列表锚点截断标题） */
@@ -511,7 +527,7 @@ function extractPageTitle(html: string): string | null {
     if (m) t = cleanText(m[1]);
   }
   if (!t || t.length < 9) return null;
-  t = t.replace(/\s*[|]\s*[^|]{2,40}$/, "").trim();
+  t = stripTitleSuffix(t.replace(/\s*[|]\s*[^|]{2,40}$/, "").trim());
   return t.length >= 9 ? truncateWords(dedupeTitleSelf(t), 120, false) : null;
 }
 
@@ -595,17 +611,22 @@ function completeTitleFromSegs(title: string, segs: string[]): string {
   const prefix = norm(core).slice(0, 30);
   if (prefix.length < 15) return title;
   for (const seg of segs) {
-    if (!norm(seg).startsWith(prefix)) continue;
+    const nseg = norm(seg);
+    const at = nseg.indexOf(prefix);
+    if (at < 0) continue;
     const sentence = seg.split(/(?<=[。！？])|(?<=[.!?])\s+(?=[A-Z\u4e00-\u9fff])/)[0].trim();
     const cand = truncateWords(dedupeTitleSelf(sentence), 120, false);
-    if (cand.length > core.length) return cand;
+    if (cand.length > core.length && norm(cand).includes(prefix.slice(0, 20))) return cand;
   }
   return title;
 }
 
-/** 摘要收尾：去尾部标点簇；非句末结尾的长摘要补省略号（不半词裸结尾） */
+/** 摘要收尾：去日期前缀、去尾部标点簇；非句末结尾的长摘要补省略号（不半词裸结尾） */
 function finishSummary(s: string, max: number): string {
-  let out = truncateWords(s, max);
+  let out = truncateWords(
+    s.replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*/, "").replace(/^[A-Z][a-z]+ \d{1,2}, \d{4}\s*[·\-—:：]?\s*/, ""),
+    max,
+  );
   out = out.replace(/[，、；：,;:]+(?=…?$)/, "").replace(/([。！？.!?])…$/, "$1");
   if (out.length >= 40 && !/[。！？.!?…」”）)]$/.test(out)) out = `${out.replace(/[\s,，、:：;；\-—]+$/, "")}…`;
   return out;
@@ -926,7 +947,7 @@ async function enrichNews(
   let publishedAt = item.publishedAt;
   let evidence = pickSummary(item.title, segments(item.desc), 240) || truncateWords(item.title, 240);
 
-  if ((summary.length < 20 || title.length >= 45) && budget.left > 0) {
+  if ((summary.length < 20 || title.length >= 38) && budget.left > 0) {
     budget.left--;
     try {
       const html = await fetchText(item.link);
@@ -1372,6 +1393,7 @@ function trimTitleTail(t: string): string {
 function rowNeedsRepair(title: string, summary: string, valueLabel: string | null): boolean {
   if (isBoilerplate(summary) || isBoilerplate(title)) return true;
   if (titleCore(title) !== title.trim()) return true;
+  if (stripTitleSuffix(title) !== title.trim()) return true;
   if (looksTruncatedTitle(title)) return true;
   if (summary && overlapsTitle(summary, titleCore(title))) return true;
   if (summary && summaryMinusTitle(summary, titleCore(title)).length < summary.length * 0.6) return true;
@@ -1459,7 +1481,7 @@ export async function repairStoredData(
     if (processed >= limit) break;
     processed++;
     remaining--;
-    let title = titleCore(dedupeTitleSelf(cleanText(r.title)));
+    let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(r.title))));
     let description = pickSummary(title, [r.description ?? "", r.evidence ?? ""]);
     let valueLabel = r.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${r.eligibility ?? ""}`);
     if ((looksTruncatedTitle(title) || !description || !valueLabel) && r.source_url) {
@@ -1489,7 +1511,7 @@ export async function repairStoredData(
     if (processed >= limit) break;
     processed++;
     remaining--;
-    let title = titleCore(dedupeTitleSelf(cleanText(r.title)));
+    let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(r.title))));
     let summary = pickSummary(title, [r.summary ?? "", r.evidence ?? ""]);
     if ((looksTruncatedTitle(title) || !summary) && r.source_url) {
       const d = await fetchDetail(r.source_url);
