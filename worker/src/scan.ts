@@ -194,15 +194,17 @@ function htmlToText(html: string): string {
   /* Next.js 等框架把正文放在脚本 JSON 的 "text" 字段里：先抽出来拼到文末，
      否则 Anthropic 这类站点的详情页正文全在 script 中、剥完只剩导航 */
   const jsonTexts: string[] = [];
-  for (const m of html.matchAll(/"text":"((?:[^"\\]|\\.){20,600})"/g)) {
-    if (jsonTexts.length >= 40) break;
+  const pushJsonText = (raw: string) => {
+    if (jsonTexts.length >= 40) return;
     try {
-      const t = JSON.parse(`"${m[1]}"`) as string;
+      const t = JSON.parse(`"${raw}"`) as string;
       if (/[a-zA-Z\u4e00-\u9fff]{10,}/.test(t)) jsonTexts.push(t);
     } catch {
       // 非法转义则跳过该片段
     }
-  }
+  };
+  for (const m of html.matchAll(/"(?:text|description|headline)":"((?:[^"\\]|\\.){20,600})"/g)) pushJsonText(m[1]);
+  for (const m of html.matchAll(/\\"text\\":\\"((?:[^"\\]|\\.){20,600})\\"/g)) pushJsonText(m[1].replace(/\\"/g, '"'));
   let noScript = html
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -589,6 +591,10 @@ function summaryMinusTitle(desc: string, title: string): string {
 
 /** 标题与正文高度重叠判定（规范化字符集 Jaccard ≥0.6 视为重复） */
 function overlapsTitle(text: string, title: string): boolean {
+  const normStr = (x: string) => x.toLowerCase().replace(/[\s\p{P}]/gu, "");
+  const nt = normStr(text);
+  const nb = normStr(title);
+  if (nt.length >= 12 && (nb.includes(nt) || nt.includes(nb))) return true;
   const norm = (x: string) => new Set(x.toLowerCase().replace(/[\s\p{P}]/gu, ""));
   const a = norm(text);
   const b = norm(title);
@@ -618,14 +624,14 @@ function pickSummary(title: string, candidates: string[], max = 220): string {
     if (!c || isBoilerplate(c) || titleLike(c)) continue;
     const rest = summaryMinusTitle(c, core);
     if (isBoilerplate(rest) || looksLikeNav(rest)) continue;
-    if (rest.length >= 20 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
+    if (rest.length >= 28 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
     if (c.length >= 40 && !overlapsTitle(c, core) && rest.length >= 12) return finishSummary(rest, max);
   }
   for (const c of candidates) {
     if (!c || isBoilerplate(c) || titleLike(c)) continue;
     const rest = summaryMinusTitle(c, core);
     if (isBoilerplate(rest) || looksLikeNav(rest)) continue;
-    if (rest.length >= 12 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
+    if (rest.length >= 25 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
   }
   return "";
 }
@@ -1571,7 +1577,7 @@ export async function processScanGroup(
        最多 8 批 × 12 行，避免每日扫描后脏数据回潮 */
     try {
       await setMeta(env, "repair_attempted", "[]");
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 16; i++) {
         const r = await repairStoredData(env, 12);
         if (!r.remaining) break;
       }
