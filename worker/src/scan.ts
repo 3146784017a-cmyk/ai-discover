@@ -98,9 +98,23 @@ interface VendorResult {
 
 /* ---------------- 基础工具 ---------------- */
 
+/** 标题规范化：NFKC 折叠全角/兼容字符、剥日期前缀、去空白/标点/符号——去重比较的唯一口径 */
+export function normTitle(title: string): string {
+  return titleCore(String(title ?? "").normalize("NFKC"))
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]/gu, "");
+}
+
 export function dedupeKey(vendorId: string, title: string): string {
-  const norm = title.toLowerCase().replace(/[\s\p{P}]/gu, "");
-  return `${vendorId}:${norm}`;
+  return `${vendorId}:${normTitle(title)}`;
+}
+
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
 }
 
 function decodeEntities(s: string): string {
@@ -120,7 +134,8 @@ function fixPunctSpacing(s: string): string {
   return s
     .replace(/\s+([，。；：、！？）】》」』%])/g, "$1")
     .replace(/([（【《「『])\s+/g, "$1")
-    .replace(/([\u4e00-\u9fff])\s+([，。；：、！？])/g, "$1$2");
+    .replace(/([\u4e00-\u9fff])\s+([，。；：、！？])/g, "$1$2")
+    .replace(/[，、；：,;:]+$/, "");
 }
 
 function cleanText(s: string): string {
@@ -176,6 +191,18 @@ function sanitizeText(s: string): string {
 
 /** HTML → 纯文本（块级标签换行保留句子结构） */
 function htmlToText(html: string): string {
+  /* Next.js 等框架把正文放在脚本 JSON 的 "text" 字段里：先抽出来拼到文末，
+     否则 Anthropic 这类站点的详情页正文全在 script 中、剥完只剩导航 */
+  const jsonTexts: string[] = [];
+  for (const m of html.matchAll(/"text":"((?:[^"\\]|\\.){20,600})"/g)) {
+    if (jsonTexts.length >= 40) break;
+    try {
+      const t = JSON.parse(`"${m[1]}"`) as string;
+      if (/[a-zA-Z\u4e00-\u9fff]{10,}/.test(t)) jsonTexts.push(t);
+    } catch {
+      // 非法转义则跳过该片段
+    }
+  }
   let noScript = html
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -207,7 +234,7 @@ function htmlToText(html: string): string {
       ),
     )
     .filter(Boolean)
-    .join("\n");
+    .join("\n") + (jsonTexts.length ? `\n${jsonTexts.join("\n")}` : "");
 }
 
 /** 疑似 JSON/代码残渣片段（Next.js 嵌入数据泄漏） */
@@ -590,12 +617,14 @@ function pickSummary(title: string, candidates: string[], max = 220): string {
   for (const c of candidates) {
     if (!c || isBoilerplate(c) || titleLike(c)) continue;
     const rest = summaryMinusTitle(c, core);
+    if (isBoilerplate(rest) || looksLikeNav(rest)) continue;
     if (rest.length >= 20 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
     if (c.length >= 40 && !overlapsTitle(c, core) && rest.length >= 12) return finishSummary(rest, max);
   }
   for (const c of candidates) {
     if (!c || isBoilerplate(c) || titleLike(c)) continue;
     const rest = summaryMinusTitle(c, core);
+    if (isBoilerplate(rest) || looksLikeNav(rest)) continue;
     if (rest.length >= 12 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
   }
   return "";
@@ -678,7 +707,7 @@ function parseRss(xml: string): RawItem[] {
     const pub = tagText(b, "pubDate") || tagText(b, "dc:date");
     const pubTs = pub ? Date.parse(pub) : NaN;
     items.push({
-      title: truncateWords(dedupeTitleSelf(title), 120, false),
+      title: stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 120, false)),
       link,
       desc: truncateWords(tagText(b, "description") || tagText(b, "content:encoded"), 600),
       publishedAt: Number.isNaN(pubTs) ? null : new Date(pubTs).toISOString(),
@@ -694,7 +723,7 @@ function parseRss(xml: string): RawItem[] {
       const pub = tagText(b, "published") || tagText(b, "updated");
       const pubTs = pub ? Date.parse(pub) : NaN;
       items.push({
-        title: truncateWords(dedupeTitleSelf(title), 120, false),
+        title: stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 120, false)),
         link: linkM[1],
         desc: truncateWords(tagText(b, "summary"), 600),
         publishedAt: Number.isNaN(pubTs) ? null : new Date(pubTs).toISOString(),
@@ -758,7 +787,7 @@ function extractChangelog(text: string, pageUrl: string): RawItem[] {
       const sp = title.lastIndexOf(" ", 70);
       title = title.slice(0, sp > 30 ? sp : 70);
     }
-    title = truncateWords(dedupeTitleSelf(title), 100, false);
+    title = stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 100, false));
     if (!/^[A-Za-z\u4e00-\u9fff]/.test(title)) continue;
     items.push({
       title,
@@ -842,9 +871,10 @@ function extractPromoDeals(text: string, pageUrl: string, vendor: VendorDef): De
 /** 导航菜单式片段（英文词多为首字母大写、无动词结构） */
 function looksLikeNav(s: string): boolean {
   const words = s.split(/\s+/).filter((w) => /[A-Za-z]/.test(w));
-  if (words.length < 6) return false;
+  if (words.length < 4) return false;
   const cap = words.filter((w) => /^[A-Z]/.test(w)).length;
-  return cap / words.length > 0.55;
+  if (words.length >= 6) return cap / words.length > 0.55;
+  return cap / words.length > 0.6 && !/[。！？.!?]/.test(s);
 }
 
 function extractReset(text: string, src: SourceDef, vendor: VendorDef): ResetCand | null {
@@ -922,6 +952,7 @@ async function enrichDealFromDetail(
     }
   }
   if (!evidence) return null; // 真实性门槛：无原文证据不入库
+  title = stripTitleSuffix(title);
   return makeDeal({
     vendorId: vendor.id,
     title,
@@ -969,6 +1000,7 @@ async function enrichNews(
     : NOTABLE_KW.test(`${title} ${summary}`)
       ? "notable"
       : "normal";
+  title = stripTitleSuffix(title);
   const eventDate = (publishedAt ?? new Date().toISOString()).slice(0, 10);
   return {
     vendorId: vendor.id,
@@ -1070,100 +1102,285 @@ interface BatchCounts {
   newsNew: number;
 }
 
-async function persistResults(env: Env, results: VendorResult[]): Promise<BatchCounts> {
-  const deals = results.flatMap((r) => r.deals);
-  const news = results.flatMap((r) => r.news);
-  const resets = results.flatMap((r) => r.resets);
+/* ---------------- 重置规则同产品匹配（防种子行与扫描行重复） ---------------- */
+
+const RESET_GENERIC_TOKENS = new Set([
+  "api", "free", "plan", "pro", "plus", "ultra", "student", "monthly", "daily", "weekly",
+  "quota", "usage", "limit", "limits", "rate", "new", "user", "tier", "coding", "computer",
+  "the", "for", "and", "window", "session",
+]);
+
+/** 服务名的特征词：ASCII 词（去通用词）；无 ASCII 时用中文核心（去通用中文词） */
+function resetServiceTokens(service: string): { ascii: Set<string>; zh: string } {
+  const lower = String(service ?? "").normalize("NFKC").toLowerCase();
+  const ascii = new Set(
+    (lower.match(/[a-z0-9]+/g) ?? []).filter((w) => w.length >= 3 && !RESET_GENERIC_TOKENS.has(w)),
+  );
+  const zh = lower
+    .replace(/[a-z0-9\s\p{P}\p{S}]/gu, "")
+    .replace(/新用户|免费|额度|计划|平台|开放|速率|限制|赠送|余额|并发|用量|层|版/g, "");
+  return { ascii, zh };
+}
+
+/** 两个服务名是否指同一产品：特征词相交，或中文核心互相包含 */
+export function sameResetProduct(a: string, b: string): boolean {
+  const ta = resetServiceTokens(a);
+  const tb = resetServiceTokens(b);
+  for (const w of ta.ascii) if (tb.ascii.has(w)) return true;
+  if (ta.zh.length >= 2 && tb.zh.length >= 2 && (ta.zh.includes(tb.zh) || tb.zh.includes(ta.zh))) return true;
+  return false;
+}
+
+export async function persistResults(env: Env, results: VendorResult[]): Promise<BatchCounts> {
   const now = Date.now();
   const counts: BatchCounts = { dealsNew: 0, dealsUpdated: 0, newsNew: 0 };
+
+  /* 批内先去重（跨厂商同标题同来源只留一条），计数从一开始就以去重后为准 */
+  const batchDedupe = <T extends { vendorId: string; title: string; sourceUrl: string }>(arr: T[]): T[] => {
+    const seenVendorTitle = new Set<string>();
+    const seenTitleHost = new Set<string>();
+    return arr.filter((x) => {
+      const nt = normTitle(x.title);
+      if (!nt) return false;
+      const vt = `${x.vendorId}|${nt}`;
+      const host = hostOfUrl(x.sourceUrl);
+      const th = host ? `${nt}|${host}` : "";
+      if (seenVendorTitle.has(vt) || (th && seenTitleHost.has(th))) return false;
+      seenVendorTitle.add(vt);
+      if (th) seenTitleHost.add(th);
+      return true;
+    });
+  };
+  const deals = batchDedupe(results.flatMap((r) => r.deals));
+  const news = batchDedupe(results.flatMap((r) => r.news));
+  const resets = results.flatMap((r) => r.resets);
   if (!deals.length && !news.length && !resets.length) return counts;
 
-  // 预查已存在行：区分新增/更新，并检测内容变化（has_update）
-  const existingDeals = new Map<string, { title: string; description: string; value_label: string; deadline_ms: number | null }>();
+  /* 写入前全表查重：唯一键 = vendor+规范化标题，其次同标题+同来源站。
+     命中已有行（含种子行、旧格式 key 的行）一律 UPDATE，不再 INSERT 出第二张卡。 */
+  interface ExistingDeal { id: number; vendor_id: string; title: string; description: string; value_label: string; deadline_ms: number | null; dedupe_key: string; source_url: string }
+  const dealByKey = new Map<string, ExistingDeal>();
+  const dealByVendorTitle = new Map<string, ExistingDeal>();
+  const dealByTitleHost = new Map<string, ExistingDeal>();
   if (deals.length) {
-    const keys = deals.map((d) => dedupeKey(d.vendorId, d.title));
-    const ph = keys.map(() => "?").join(",");
     const { results: rows } = await env.DB.prepare(
-      `SELECT dedupe_key, title, description, value_label, deadline_ms FROM deals WHERE dedupe_key IN (${ph})`,
-    )
-      .bind(...keys)
-      .all<{ dedupe_key: string; title: string; description: string; value_label: string; deadline_ms: number | null }>();
-    rows.forEach((r) => existingDeals.set(r.dedupe_key, r));
+      "SELECT id, vendor_id, title, description, value_label, deadline_ms, dedupe_key, source_url FROM deals",
+    ).all<ExistingDeal>();
+    for (const r of rows) {
+      dealByKey.set(r.dedupe_key, r);
+      const nt = normTitle(r.title);
+      if (nt) {
+        dealByVendorTitle.set(`${r.vendor_id}|${nt}`, r);
+        const host = hostOfUrl(r.source_url);
+        if (host) dealByTitleHost.set(`${nt}|${host}`, r);
+      }
+    }
   }
-  const existingNews = new Map<string, { title: string; summary: string }>();
+  interface ExistingNews { id: number; vendor_id: string | null; title: string; summary: string; dedupe_key: string; source_url: string }
+  const newsByKey = new Map<string, ExistingNews>();
+  const newsByVendorTitle = new Map<string, ExistingNews>();
+  const newsByTitleHost = new Map<string, ExistingNews>();
   if (news.length) {
-    const keys = news.map((n) => dedupeKey(n.vendorId, n.title));
-    const ph = keys.map(() => "?").join(",");
     const { results: rows } = await env.DB.prepare(
-      `SELECT dedupe_key, title, summary FROM news_items WHERE dedupe_key IN (${ph})`,
-    )
-      .bind(...keys)
-      .all<{ dedupe_key: string; title: string; summary: string }>();
-    rows.forEach((r) => existingNews.set(r.dedupe_key, r));
+      "SELECT id, vendor_id, title, summary, dedupe_key, source_url FROM news_items",
+    ).all<ExistingNews>();
+    for (const r of rows) {
+      newsByKey.set(r.dedupe_key, r);
+      const nt = normTitle(r.title);
+      if (nt) {
+        newsByVendorTitle.set(`${r.vendor_id ?? ""}|${nt}`, r);
+        const host = hostOfUrl(r.source_url);
+        if (host) newsByTitleHost.set(`${nt}|${host}`, r);
+      }
+    }
   }
 
   const stmts: D1PreparedStatement[] = [];
   for (const d of deals) {
     const key = dedupeKey(d.vendorId, d.title);
-    const prev = existingDeals.get(key);
-    if (prev) counts.dealsUpdated++;
-    else counts.dealsNew++;
+    const nt = normTitle(d.title);
+    const host = hostOfUrl(d.sourceUrl);
+    const prev =
+      dealByKey.get(key) ??
+      dealByVendorTitle.get(`${d.vendorId}|${nt}`) ??
+      (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined);
     const changed =
       prev != null &&
       (prev.title !== sanitizeText(d.title) ||
         prev.description !== sanitizeText(d.description) ||
         prev.value_label !== d.valueLabel ||
         prev.deadline_ms !== d.deadlineMs);
-    stmts.push(
-      env.DB.prepare(
-        `INSERT INTO deals (vendor_id, title, kind, description, value_label, eligibility, claim_url, source_url, source_name, evidence, deadline_ms, points, has_update, origin, dedupe_key, discovered_at, verified_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?, ?)
-         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, kind=excluded.kind, description=excluded.description,
-           value_label=excluded.value_label, eligibility=excluded.eligibility, claim_url=excluded.claim_url,
-           source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
-           deadline_ms=excluded.deadline_ms, points=excluded.points,
-           has_update=CASE WHEN ? THEN 1 ELSE deals.has_update END,
-           verified_at=excluded.verified_at, updated_at=excluded.updated_at`,
-      ).bind(
-        d.vendorId, sanitizeText(d.title), d.kind, sanitizeText(d.description), d.valueLabel,
-        sanitizeText(d.eligibility), d.claimUrl, d.sourceUrl, d.sourceName,
-        sanitizeText(d.evidence), d.deadlineMs, d.points, key, now, now, now, changed ? 1 : 0,
-      ),
-    );
+    if (prev) {
+      counts.dealsUpdated++;
+      /* 命中已有行：原地更新（保留 id/用户状态/发现时间）；key 归一为新格式（被占则保留旧 key） */
+      const keyOwner = dealByKey.get(key);
+      const nextKey = !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key;
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE deals SET vendor_id=?, title=?, kind=?, description=?, value_label=?, eligibility=?,
+             claim_url=?, source_url=?, source_name=?, evidence=?, deadline_ms=?, points=?,
+             has_update=CASE WHEN ? THEN 1 ELSE has_update END,
+             dedupe_key=?, verified_at=?, updated_at=? WHERE id=?`,
+        ).bind(
+          d.vendorId, sanitizeText(d.title), d.kind, sanitizeText(d.description), d.valueLabel,
+          sanitizeText(d.eligibility), d.claimUrl, d.sourceUrl, d.sourceName,
+          sanitizeText(d.evidence), d.deadlineMs, d.points, changed ? 1 : 0, nextKey, now, now, prev.id,
+        ),
+      );
+    } else {
+      counts.dealsNew++;
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO deals (vendor_id, title, kind, description, value_label, eligibility, claim_url, source_url, source_name, evidence, deadline_ms, points, has_update, origin, dedupe_key, discovered_at, verified_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?, ?)
+           ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, kind=excluded.kind, description=excluded.description,
+             value_label=excluded.value_label, eligibility=excluded.eligibility, claim_url=excluded.claim_url,
+             source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
+             deadline_ms=excluded.deadline_ms, points=excluded.points,
+             has_update=CASE WHEN ? THEN 1 ELSE deals.has_update END,
+             verified_at=excluded.verified_at, updated_at=excluded.updated_at`,
+        ).bind(
+          d.vendorId, sanitizeText(d.title), d.kind, sanitizeText(d.description), d.valueLabel,
+          sanitizeText(d.eligibility), d.claimUrl, d.sourceUrl, d.sourceName,
+          sanitizeText(d.evidence), d.deadlineMs, d.points, key, now, now, now, changed ? 1 : 0,
+        ),
+      );
+    }
   }
   for (const n of news) {
     const key = dedupeKey(n.vendorId, n.title);
-    const prev = existingNews.get(key);
-    if (!prev) counts.newsNew++;
+    const nt = normTitle(n.title);
+    const host = hostOfUrl(n.sourceUrl);
+    const prev =
+      newsByKey.get(key) ??
+      newsByVendorTitle.get(`${n.vendorId}|${nt}`) ??
+      (host ? newsByTitleHost.get(`${nt}|${host}`) : undefined);
     const changed =
       prev != null && (prev.title !== sanitizeText(n.title) || prev.summary !== sanitizeText(n.summary));
-    stmts.push(
-      env.DB.prepare(
-        `INSERT INTO news_items (vendor_id, title, summary, level, source_url, source_name, evidence, event_date, has_update, origin, dedupe_key, discovered_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?)
-         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, level=excluded.level,
-           source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
-           event_date=excluded.event_date,
-           has_update=CASE WHEN ? THEN 1 ELSE news_items.has_update END,
-           updated_at=excluded.updated_at`,
-      ).bind(
-        n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.level, n.sourceUrl,
-        n.sourceName, sanitizeText(n.evidence), n.eventDate, key, now, now, changed ? 1 : 0,
-      ),
-    );
+    if (prev) {
+      const keyOwner = newsByKey.get(key);
+      const nextKey = !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key;
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE news_items SET vendor_id=?, title=?, summary=?, level=?, source_url=?, source_name=?,
+             evidence=?, event_date=?, has_update=CASE WHEN ? THEN 1 ELSE has_update END,
+             dedupe_key=?, updated_at=? WHERE id=?`,
+        ).bind(
+          n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.level, n.sourceUrl,
+          n.sourceName, sanitizeText(n.evidence), n.eventDate, changed ? 1 : 0, nextKey, now, prev.id,
+        ),
+      );
+    } else {
+      counts.newsNew++;
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO news_items (vendor_id, title, summary, level, source_url, source_name, evidence, event_date, has_update, origin, dedupe_key, discovered_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?)
+           ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, level=excluded.level,
+             source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
+             event_date=excluded.event_date,
+             has_update=CASE WHEN ? THEN 1 ELSE news_items.has_update END,
+             updated_at=excluded.updated_at`,
+        ).bind(
+          n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.level, n.sourceUrl,
+          n.sourceName, sanitizeText(n.evidence), n.eventDate, key, now, now, changed ? 1 : 0,
+        ),
+      );
+    }
   }
-  for (const r of resets) {
-    stmts.push(
-      env.DB.prepare(
-        `INSERT INTO reset_rules (key, vendor_id, service, plan, rule_text, cycle, tz, check_url, source_url, source_name, verified_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET rule_text=excluded.rule_text, cycle=excluded.cycle, tz=excluded.tz,
-           source_url=excluded.source_url, source_name=excluded.source_name, verified_at=excluded.verified_at`,
-      ).bind(r.key, r.vendorId, r.service, r.plan, sanitizeText(r.ruleText), r.cycle, r.tz, r.checkUrl, r.sourceUrl, r.sourceName, now),
-    );
+
+  /* 重置规则：先按同产品匹配已有行（种子行优先），命中只刷新核实时间，
+     不再生成第二行；未命中才按扫描 key 新增/更新。 */
+  if (resets.length) {
+    interface ExistingReset { key: string; vendor_id: string; service: string; plan: string; rule_text: string }
+    const { results: rows } = await env.DB.prepare(
+      "SELECT key, vendor_id, service, plan, rule_text FROM reset_rules",
+    ).all<ExistingReset>();
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    for (const r of resets) {
+      const own = byKey.get(r.key);
+      /* 同厂商优先；跨厂商只认同产品特征词（如 GitHub Copilot ↔ Microsoft Copilot） */
+      const matched =
+        own ??
+        rows.find((x) => x.key !== r.key && x.vendor_id === r.vendorId && sameResetProduct(x.service, r.service)) ??
+        rows.find((x) => x.key !== r.key && sameResetProduct(x.service, r.service));
+      if (matched && matched.key !== r.key) {
+        /* 命中种子/已有行：只刷新核实时间（种子文案是策展的，不被句子级提取覆盖）；
+           规则文案为空时才补扫描提取的文案 */
+        stmts.push(
+          env.DB.prepare(
+            `UPDATE reset_rules SET verified_at=?,
+               rule_text=CASE WHEN rule_text='' THEN ? ELSE rule_text END,
+               source_url=CASE WHEN source_url='' THEN ? ELSE source_url END
+             WHERE key=?`,
+          ).bind(now, sanitizeText(r.ruleText), r.sourceUrl, matched.key),
+        );
+      } else {
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO reset_rules (key, vendor_id, service, plan, rule_text, cycle, tz, check_url, source_url, source_name, verified_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET rule_text=excluded.rule_text, cycle=excluded.cycle, tz=excluded.tz,
+               source_url=excluded.source_url, source_name=excluded.source_name, verified_at=excluded.verified_at`,
+          ).bind(r.key, r.vendorId, r.service, r.plan, sanitizeText(r.ruleText), r.cycle, r.tz, r.checkUrl, r.sourceUrl, r.sourceName, now),
+        );
+      }
+    }
   }
   if (stmts.length) await env.DB.batch(stmts);
   return counts;
+}
+
+/**
+ * 重复行合并（扫描收尾执行）：同规范化标题且（同厂商或同来源站）的行只留信息最全的一条，
+ * 其余连同其用户状态/收藏一并删除——保证每轮扫描结束后库里没有同标题双卡。
+ */
+export async function mergeDuplicateRows(env: Env): Promise<void> {
+  const mergeTable = async (
+    table: "deals" | "news_items",
+    type: "deal" | "news",
+    bodyCol: "description" | "summary",
+  ): Promise<void> => {
+    interface Row { id: number; vendor_id: string | null; title: string; body: string; source_url: string; discovered_at: number }
+    const { results: rows } = await env.DB.prepare(
+      `SELECT id, vendor_id, title, ${bodyCol} AS body, source_url, discovered_at FROM ${table}`,
+    ).all<Row>();
+    const groups = new Map<string, Row[]>();
+    for (const r of rows) {
+      const nt = normTitle(r.title);
+      if (!nt) continue;
+      if (!groups.has(nt)) groups.set(nt, []);
+      groups.get(nt)!.push(r);
+    }
+    const stmts: D1PreparedStatement[] = [];
+    for (const group of groups.values()) {
+      if (group.length <= 1) continue;
+      const clusters: Row[][] = [];
+      for (const r of group) {
+        const host = hostOfUrl(r.source_url);
+        const hit = clusters.find((c) =>
+          c.some((x) => x.vendor_id === r.vendor_id || (host !== "" && hostOfUrl(x.source_url) === host)),
+        );
+        if (hit) hit.push(r);
+        else clusters.push([r]);
+      }
+      for (const cluster of clusters) {
+        if (cluster.length <= 1) continue;
+        const best = [...cluster].sort(
+          (a, b) => (b.body?.length ?? 0) - (a.body?.length ?? 0) || a.discovered_at - b.discovered_at || a.id - b.id,
+        )[0];
+        for (const r of cluster) {
+          if (r.id === best.id) continue;
+          stmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
+          stmts.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
+          stmts.push(env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id));
+        }
+      }
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+  };
+  await mergeTable("deals", "deal", "description");
+  await mergeTable("news_items", "news", "summary");
 }
 
 /**
@@ -1349,6 +1566,18 @@ export async function processScanGroup(
 
   if (allDone) {
     await cleanupStaleRows(env, fresh.started_at);
+    await mergeDuplicateRows(env);
+    /* 扫描收尾自动修复：按当前清洗规则回刷本轮入库行（补摘要/标题/价值标签），
+       最多 8 批 × 12 行，避免每日扫描后脏数据回潮 */
+    try {
+      await setMeta(env, "repair_attempted", "[]");
+      for (let i = 0; i < 8; i++) {
+        const r = await repairStoredData(env, 12);
+        if (!r.remaining) break;
+      }
+    } catch {
+      // 修复失败不影响扫描完成状态
+    }
     await setMeta(env, "last_scan_at", String(Date.now()));
     await setMeta(env, "scan_in_progress", "0");
     await env.DB.prepare(
@@ -1426,7 +1655,7 @@ export async function repairStoredData(
   ).all<{ id: number; vendor_id: string; title: string; summary: string; source_url: string; evidence: string }>();
 
   /* 重复行合并：同标题核心只留信息最全的一条（有摘要优先，其次 id 小） */
-  const normKey = (t: string) => titleCore(t).toLowerCase().replace(/[\s\p{P}]/gu, "");
+  const normKey = (t: string) => stripTitleSuffix(titleCore(t)).toLowerCase().replace(/[\s\p{P}]/gu, "");
   const dedupeRows = async <T extends { id: number; title: string }>(
     rows: T[],
     table: string,
