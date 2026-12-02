@@ -27,7 +27,7 @@ const BATCH_SIZE = 4;
 const MAX_PAGE_BYTES = 260_000;
 const FETCH_TIMEOUT_MS = 9_000;
 const MAX_ITEMS_PER_SOURCE = 12;
-const MAX_DETAIL_FETCHES_PER_BATCH = 3;
+const MAX_DETAIL_FETCHES_PER_VENDOR = 5;
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
@@ -93,7 +93,15 @@ function cleanText(s: string): string {
   return decodeEntities(s)
     .replace(/[\u200b\u200c\u200d\ufeff]/g, " ")
     .replace(/\s+/g, " ")
+    .replace(/(\w)\s+'\s*(\w)/g, "$1'$2")
+    .replace(/(\w)\s+’\s*(\w)/g, "$1’$2")
     .trim();
+}
+
+/** 入库前统一清洗：解码实体 → 剥标签 → 再解码 → 合并撇号空格（防 &lt;img&gt; 式转义 HTML 漏网） */
+function sanitizeText(s: string): string {
+  const noTags = decodeEntities(s).replace(/<[^>]+>/g, " ");
+  return cleanText(noTags);
 }
 
 /** HTML → 纯文本（块级标签换行保留句子结构） */
@@ -113,7 +121,13 @@ function htmlToText(html: string): string {
   return decodeEntities(withBreaks.replace(/<[^>]+>/g, " "))
     .replace(/[\u200b\u200c\u200d\ufeff]/g, " ")
     .split("\n")
-    .map((l) => l.replace(/\s+/g, " ").trim())
+    .map((l) =>
+      l
+        .replace(/\s+/g, " ")
+        .replace(/(\w)\s+'\s*(\w)/g, "$1'$2")
+        .replace(/(\w)\s+’\s*(\w)/g, "$1’$2")
+        .trim(),
+    )
     .filter(Boolean)
     .join("\n");
 }
@@ -308,7 +322,7 @@ function finalizeDeal(d: Omit<DealCand, "score">): DealCand {
   return { ...d, score: scoreDeal(d) };
 }
 
-/** 列表锚点标题清洗：去分类/日期前缀与尾随日期，截断到词边界 */
+/** 列表锚点标题清洗：去分类/日期前缀与尾随日期，在摘要起始处或词边界截断 */
 function cleanTitle(raw: string): { title: string; publishedAt: string | null } {
   let t = raw;
   const publishedAt = parseDateLoose(t);
@@ -322,14 +336,58 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
   t = t.replace(/\s*(了解更多|查看详情|read more)\s*>?\s*$/i, "").trim();
   // 标题+摘要粘连时，在 25 字后的摘要起始词处截断
   if (t.length > 70) {
-    const cut = t.slice(25).search(/\s(Our|We|Today|The|This|Introducing the)\s/);
+    const cut = t.slice(25).search(/\s(Our|We|We're|We’re|Today|This|The|Introducing the)\s/);
     if (cut > 0 && 25 + cut <= 90) t = t.slice(0, 25 + cut);
     else {
       const sp = t.lastIndexOf(" ", 70);
       t = t.slice(0, sp > 30 ? sp : 70);
     }
   }
+  // 去掉截断后残留的尾随虚词（"We're at"、"most" 等半截短语）
+  t = t.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
   return { title: t.trim(), publishedAt };
+}
+
+/** 从详情页提取 og:title / <title>（完整标题，优先于列表锚点截断标题） */
+function extractPageTitle(html: string): string | null {
+  const og =
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+  let t = og ? cleanText(og[1]) : "";
+  if (!t) {
+    const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (m) t = cleanText(m[1]);
+  }
+  if (!t || t.length < 9) return null;
+  t = t.replace(/\s*[|]\s*[^|]{2,40}$/, "").trim(); // 去 " | 站点名" 后缀
+  return t.length >= 9 ? t.slice(0, 120) : null;
+}
+
+function extractPublishedMeta(html: string): string | null {
+  const m =
+    html.match(/<meta[^>]+property=["']article:published_time["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']article:published_time["']/i);
+  if (!m) return null;
+  const ts = Date.parse(m[1]);
+  return Number.isNaN(ts) ? null : new Date(ts).toISOString();
+}
+
+/** 摘要与标题分离：去掉摘要开头的标题重复部分 */
+function summaryMinusTitle(desc: string, title: string): string {
+  let s = desc.trim();
+  const norm = (x: string) => x.toLowerCase().replace(/[\s\p{P}]/gu, "");
+  if (norm(s).startsWith(norm(title).slice(0, 30))) {
+    // 按字符对齐去掉标题前缀（容忍标点差异：逐字推进）
+    let i = 0;
+    let j = 0;
+    const tChars = title.replace(/[\s\p{P}]/gu, "").toLowerCase();
+    while (i < s.length && j < tChars.length) {
+      if (/[\s\p{P}]/u.test(s[i])) { i++; continue; }
+      if (s[i].toLowerCase() === tChars[j]) { i++; j++; } else break;
+    }
+    if (j >= Math.min(20, tChars.length)) s = s.slice(i).replace(/^[\s:：·\-—,.，。]+/, "").trim();
+  }
+  return s;
 }
 
 function hostAllowed(hostname: string, suffixes: string[]): boolean {
@@ -363,7 +421,8 @@ interface RawItem {
 function tagText(block: string, tag: string): string {
   const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i"));
   if (!m) return "";
-  return cleanText(m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1").replace(/<[^>]+>/g, " "));
+  // 先解码实体再剥标签：RSS 描述常把 HTML 转义成 &lt;img...&gt;，顺序反了会漏网
+  return sanitizeText(m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1"));
 }
 
 function parseRss(xml: string): RawItem[] {
@@ -623,92 +682,96 @@ async function enrichDealFromDetail(
   });
 }
 
+/** 新闻条目丰富化：摘要与标题分离；摘要不足时抓详情页补完整标题/摘要/发布时间 */
+async function enrichNews(
+  vendor: VendorDef,
+  item: RawItem,
+  budget: { left: number },
+): Promise<NewsCand> {
+  let title = item.title;
+  let summary = summaryMinusTitle(item.desc, item.title);
+  let publishedAt = item.publishedAt;
+  let evidence = (item.desc || item.title).slice(0, 240);
+
+  if (summary.length < 20 && budget.left > 0) {
+    budget.left--;
+    try {
+      const html = await fetchText(item.link);
+      title = extractPageTitle(html) ?? title;
+      publishedAt = publishedAt ?? extractPublishedMeta(html);
+      const segs = segments(htmlToText(html));
+      const good = segs.find(
+        (s) => s.length >= 40 && !looksLikeNav(s) && summaryMinusTitle(s, title).length >= 30,
+      );
+      if (good) {
+        summary = summaryMinusTitle(good, title).slice(0, 220);
+        evidence = good.slice(0, 240);
+      }
+    } catch {
+      // 详情页失败则保留列表摘要（可为空，不复制标题充数）
+    }
+  }
+  return {
+    vendorId: vendor.id,
+    title,
+    summary: summary.slice(0, 220),
+    importance: MAJOR_KW.test(title) ? "major" : "normal",
+    sourceUrl: item.link,
+    evidence,
+    publishedAt,
+  };
+}
+
 export async function scanVendor(
   vendor: VendorDef,
   budget: { left: number },
 ): Promise<VendorResult> {
   const result: VendorResult = { deals: [], news: [], resets: [] };
   const errors: string[] = [];
+  const dealItems: RawItem[] = [];
+  const newsItems: RawItem[] = [];
 
-  for (const src of vendor.sources) {
-    let raw: string;
-    try {
-      // promo/changelog 页常把正文放在大段脚本之后，放宽截断上限
-      const cap = src.kind === "promo" || src.kind === "changelog" ? 520_000 : MAX_PAGE_BYTES;
-      raw = await fetchText(src.url, cap);
-    } catch (e) {
-      errors.push(`${src.url}: ${e instanceof Error ? e.message : String(e)}`);
-      continue;
-    }
-
-    try {
-      if (src.kind === "rss") {
-        for (const item of parseRss(raw)) {
-          if (isDealText(`${item.title} ${item.desc}`)) {
-            const d = await enrichDealFromDetail(vendor, item, budget);
-            if (d) result.deals.push(d);
-          } else {
-            const ev =
-              pickEvidence(segments(item.desc), /./) ?? item.title;
-            result.news.push({
-              vendorId: vendor.id,
-              title: item.title,
-              summary: (item.desc || item.title).slice(0, 220),
-              importance: MAJOR_KW.test(item.title) ? "major" : "normal",
-              sourceUrl: item.link,
-              evidence: ev.slice(0, 240),
-              publishedAt: item.publishedAt,
-            });
-          }
+  // 厂商内多来源并行抓取（单来源失败只记 error，不拖慢整家厂商）
+  await Promise.all(
+    vendor.sources.map(async (src) => {
+      let raw: string;
+      try {
+        // promo/changelog 页常把正文放在大段脚本之后，放宽截断上限
+        const cap = src.kind === "promo" || src.kind === "changelog" ? 520_000 : MAX_PAGE_BYTES;
+        raw = await fetchText(src.url, cap);
+      } catch (e) {
+        errors.push(`${src.url}: ${e instanceof Error ? e.message : String(e)}`);
+        return;
+      }
+      try {
+        let items: RawItem[] = [];
+        if (src.kind === "rss") items = parseRss(raw);
+        else if (src.kind === "listing") items = extractListing(raw, src);
+        else if (src.kind === "changelog") items = extractChangelog(htmlToText(raw), src.url);
+        for (const item of items) {
+          if (isDealText(`${item.title} ${item.desc}`)) dealItems.push(item);
+          else newsItems.push(item);
         }
-      } else if (src.kind === "listing") {
-        for (const item of extractListing(raw, src)) {
-          if (isDealText(item.title)) {
-            const d = await enrichDealFromDetail(vendor, item, budget);
-            if (d) result.deals.push(d);
-          } else {
-            result.news.push({
-              vendorId: vendor.id,
-              title: item.title,
-              summary: item.desc.slice(0, 220),
-              importance: MAJOR_KW.test(item.title) ? "major" : "normal",
-              sourceUrl: item.link,
-              evidence: item.desc.slice(0, 240),
-              publishedAt: item.publishedAt,
-            });
-          }
-        }
-        if (src.promo) {
+        if (src.kind === "promo" || src.promo) {
           result.deals.push(...extractPromoDeals(htmlToText(raw), src.url, vendor.id));
         }
-      } else if (src.kind === "promo") {
-        result.deals.push(...extractPromoDeals(htmlToText(raw), src.url, vendor.id));
-      } else if (src.kind === "changelog") {
-        for (const item of extractChangelog(htmlToText(raw), src.url)) {
-          if (isDealText(`${item.title} ${item.desc}`)) {
-            const d = await enrichDealFromDetail(vendor, item, budget);
-            if (d) result.deals.push(d);
-          } else {
-            result.news.push({
-              vendorId: vendor.id,
-              title: item.title,
-              summary: item.desc.slice(0, 220),
-              importance: MAJOR_KW.test(item.title) ? "major" : "normal",
-              sourceUrl: item.link,
-              evidence: item.desc.slice(0, 240),
-              publishedAt: item.publishedAt,
-            });
-          }
+        if (src.resetProduct) {
+          const r = extractReset(htmlToText(raw), src, vendor.id);
+          if (r) result.resets.push(r);
         }
+      } catch (e) {
+        errors.push(`${src.url} parse: ${e instanceof Error ? e.message : String(e)}`);
       }
+    }),
+  );
 
-      if (src.resetProduct) {
-        const r = extractReset(htmlToText(raw), src, vendor.id);
-        if (r) result.resets.push(r);
-      }
-    } catch (e) {
-      errors.push(`${src.url} parse: ${e instanceof Error ? e.message : String(e)}`);
-    }
+  // 福利优先使用详情页预算（证据/截止/领取链接），新闻摘要其次
+  for (const item of dealItems) {
+    const d = await enrichDealFromDetail(vendor, item, budget);
+    if (d) result.deals.push(d);
+  }
+  for (const item of newsItems) {
+    result.news.push(await enrichNews(vendor, item, budget));
   }
 
   // 厂商内去重（同标题多来源合并）
@@ -790,12 +853,12 @@ async function persistResults(env: Env, results: VendorResult[]): Promise<BatchC
       env.DB.prepare(
         `INSERT INTO deals (vendor_id, title, summary, value_label, claim_url, source_url, evidence, deadline, score, status, dedupe_key, fetched_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
-         ON CONFLICT(dedupe_key) DO UPDATE SET summary=excluded.summary, value_label=excluded.value_label,
+         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, value_label=excluded.value_label,
            claim_url=excluded.claim_url, evidence=excluded.evidence, deadline=excluded.deadline,
            score=excluded.score, status='active', fetched_at=excluded.fetched_at, updated_at=excluded.updated_at`,
       ).bind(
-        d.vendorId, d.title, d.summary, d.valueLabel, d.claimUrl, d.sourceUrl,
-        d.evidence, d.deadline, d.score, key, now, now,
+        d.vendorId, sanitizeText(d.title), sanitizeText(d.summary), d.valueLabel, d.claimUrl, d.sourceUrl,
+        sanitizeText(d.evidence), d.deadline, d.score, key, now, now,
       ),
     );
   }
@@ -806,10 +869,10 @@ async function persistResults(env: Env, results: VendorResult[]): Promise<BatchC
       env.DB.prepare(
         `INSERT INTO news_items (vendor_id, title, summary, importance, source_url, evidence, published_at, dedupe_key, fetched_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(dedupe_key) DO UPDATE SET summary=excluded.summary, importance=excluded.importance,
+         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, importance=excluded.importance,
            evidence=excluded.evidence, published_at=COALESCE(excluded.published_at, news_items.published_at),
            fetched_at=excluded.fetched_at`,
-      ).bind(n.vendorId, n.title, n.summary, n.importance, n.sourceUrl, n.evidence, n.publishedAt, key, now),
+      ).bind(n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.importance, n.sourceUrl, sanitizeText(n.evidence), n.publishedAt, key, now),
     );
   }
   for (const r of resets) {
@@ -820,7 +883,7 @@ async function persistResults(env: Env, results: VendorResult[]): Promise<BatchC
          ON CONFLICT(vendor_id, product) DO UPDATE SET rule_text=excluded.rule_text, reset_cycle=excluded.reset_cycle,
            reset_time=excluded.reset_time, quota_label=excluded.quota_label, source_url=excluded.source_url,
            verified_at=excluded.verified_at`,
-      ).bind(r.vendorId, r.product, r.ruleText, r.resetCycle, r.resetTime, r.quotaLabel, r.sourceUrl, now),
+      ).bind(r.vendorId, r.product, sanitizeText(r.ruleText), r.resetCycle, r.resetTime, r.quotaLabel ? sanitizeText(r.quotaLabel) : null, r.sourceUrl, now),
     );
   }
   if (stmts.length) await env.DB.batch(stmts);
@@ -831,6 +894,33 @@ async function expireDeals(env: Env): Promise<void> {
   await env.DB.prepare(
     "UPDATE deals SET status='expired' WHERE status='active' AND deadline IS NOT NULL AND deadline < date('now')",
   ).run();
+}
+
+/**
+ * 清理脏数据与失效条目：本轮成功抓到数据的厂商，其旧轮次条目（fetched_at 早于本轮开始）
+ * 视为已被新数据取代或已从来源消失，删除之（新提取的标题变化不会留下旧脏行）。
+ */
+async function cleanupStaleRows(env: Env, runId: number): Promise<void> {
+  const run = await env.DB.prepare("SELECT started_at FROM scan_runs WHERE id=?")
+    .bind(runId)
+    .first<{ started_at: string }>();
+  if (!run) return;
+  const startedIso = run.started_at.replace(" ", "T");
+  const { results: vendors } = await env.DB.prepare(
+    `SELECT DISTINCT vendor_id FROM (
+       SELECT vendor_id FROM deals WHERE fetched_at >= ?
+       UNION SELECT vendor_id FROM news_items WHERE fetched_at >= ?
+     )`,
+  )
+    .bind(startedIso, startedIso)
+    .all<{ vendor_id: string }>();
+  if (!vendors.length) return;
+  const ids = vendors.map((v) => v.vendor_id);
+  const ph = ids.map(() => "?").join(",");
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM deals WHERE vendor_id IN (${ph}) AND fetched_at < ?`).bind(...ids, startedIso),
+    env.DB.prepare(`DELETE FROM news_items WHERE vendor_id IN (${ph}) AND fetched_at < ?`).bind(...ids, startedIso),
+  ]);
 }
 
 /* ---------------- 扫描调度（分批链式） ---------------- */
@@ -882,11 +972,12 @@ export async function processScanBatch(
   if (claim.meta.changes !== 1) return;
 
   const batch = VENDORS.slice(from, from + BATCH_SIZE);
-  const budget = { left: MAX_DETAIL_FETCHES_PER_BATCH };
   const errors: string[] = [];
 
   await Promise.all(
     batch.map(async (vendor) => {
+      // 每家厂商独立的详情页抓取预算，避免批次内前面的厂商吃光预算
+      const budget = { left: MAX_DETAIL_FETCHES_PER_VENDOR };
       let counts: BatchCounts = { dealsNew: 0, dealsUpdated: 0, newsNew: 0 };
       try {
         const r = await withTimeout(scanVendor(vendor, budget), VENDOR_TIMEOUT_MS, vendor.id);
@@ -914,27 +1005,40 @@ export async function processScanBatch(
   }
 
   if (doneCount < VENDORS.length) {
-    // 链式推进下一批：优先 Service Binding 自调用（独立 invocation，不随当前 isolate 回收）
-    try {
-      const stepReq = new Request(`${origin}/api/scan/step`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ run: runId, from: doneCount }),
-      });
-      const res = env.SELF ? await env.SELF.fetch(stepReq) : await fetch(stepReq);
-      const ack = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-      if (!ack?.ok) throw new Error(`step not accepted: HTTP ${res.status}`);
-    } catch (e) {
+    // 链式推进下一批：优先 Service Binding 自调用（独立 invocation，不随当前 isolate 回收）。
+    // 若轮询自愈已抢先推进（step 返回 stale），视为推进成功，绝不能因此把整轮标失败。
+    let chained = false;
+    let lastErr = "";
+    for (let attempt = 0; attempt < 2 && !chained; attempt++) {
+      try {
+        const stepReq = new Request(`${origin}/api/scan/step`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ run: runId, from: doneCount }),
+        });
+        const res = env.SELF ? await env.SELF.fetch(stepReq) : await fetch(stepReq);
+        const ack = (await res.json().catch(() => null)) as { ok?: boolean; reason?: string } | null;
+        if (ack?.ok) chained = true;
+        else if (ack?.reason === "stale step") chained = true; // 已被自愈推进或批次已认领
+        else lastErr = `step not accepted: HTTP ${res.status}`;
+      } catch (e) {
+        lastErr = e instanceof Error ? e.message : String(e);
+      }
+    }
+    if (!chained) {
+      // 链式推进失败不直接判死：释放认领锁，GET 轮询自愈会在数秒内接续推进；
+      // 若自愈也无法推进，5 分钟 stale 回收会给出终态，绝不永久 running。
       await env.DB.prepare(
-        "UPDATE scan_runs SET status='failed', finished_at=datetime('now'), error=COALESCE(error,'') || ? WHERE id=?",
+        "UPDATE scan_runs SET step_claimed_at=NULL, error=COALESCE(error,'') || ? WHERE id=?",
       )
-        .bind(` | chain: ${e instanceof Error ? e.message : String(e)}`, runId)
+        .bind(` | chain: ${lastErr}`, runId)
         .run();
     }
     return;
   }
 
   await expireDeals(env);
+  await cleanupStaleRows(env, runId);
   await env.DB.prepare(
     "UPDATE scan_runs SET status='done', finished_at=datetime('now') WHERE id=?",
   )
