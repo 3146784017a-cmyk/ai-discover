@@ -633,6 +633,14 @@ total: session? session.expected.length: 0,
 done: session? session.done.length: 0,
 pending_labels: pendingKeys.map(labelOf),
 partial:!!session &&!scanActive && session.finished &&!session.cancelled && pendingKeys.length > 0,
+// 分组完成标记（前端 ✓/✗ 与后端 status 同源）
+groups: (session? SCAN_GROUPS.filter((g) => session.expected.includes(g.key)): SCAN_GROUPS).map((g) => ({
+key: g.key,
+label: g.label,
+done:!!session && session.done.includes(g.key),
+})),
+active: scanActive,
+finished:!!session && session.finished &&!scanActive,
 };
 
 const remindersDismissedAt = Number((await getMeta(env, "reminders_dismissed_at"))?? 0);
