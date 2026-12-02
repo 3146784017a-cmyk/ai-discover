@@ -1,13 +1,15 @@
 /**
  * 扫描流水线：fetch → extract → classify → dedupe → score → upsert。
+ * 与空间版对齐：4 组并行（intl-a / intl-b / cn / news），每组完成即落库并
+ * 更新 meta.scan_session，前端 4 秒轮询 /api/radar 增量上屏。
  *
  * 真实性铁律：
  * - 每条入库内容必须带官方 source_url 与 evidence（来源页原文句子摘录），缺一丢弃。
  * - 抓不到/核实不了的宁可不入库；单家厂商失败记录到 scan_runs.error 并跳过，不中断整轮。
  *
  * 免费额度约束（Workers 免费版：每请求 50 子请求、CPU 有限）：
- * - 厂商分批处理（每批 4 家），批次间用自调用 /api/scan/step 链式推进，
- *   每批子请求 ≈ 来源抓取 ≤8 + 详情页 ≤3 + D1 批量写 ≤3 + 链式 1，远低于上限。
+ * - 每组一个 invocation（自调用 /api/scan/step 链式推进），组内厂商并行抓取，
+ *   每家厂商详情页预算独立（5 次），子请求远低于上限。
  * - 页面截断到 260KB 再解析；写库用 D1 batch 一次提交。
  */
 
@@ -16,51 +18,75 @@ import { VENDORS, type SourceDef, type VendorDef } from "./sources";
 export interface Env {
   DB: D1Database;
   SCAN_TIMEZONE: string;
-  /** 自调用 Service Binding（独立 invocation 推进下一批；缺失时回退普通 fetch） */
+  /** 自调用 Service Binding（独立 invocation 推进下一组；缺失时回退普通 fetch） */
   SELF?: Fetcher;
 }
 
 /** Cron 链式调用的自调用源（手动扫描用请求自身的 origin） */
 export const SELF_ORIGIN = "https://ai-discover.compensation-test.workers.dev";
 
-const BATCH_SIZE = 4;
 const MAX_PAGE_BYTES = 260_000;
 const FETCH_TIMEOUT_MS = 9_000;
 const MAX_ITEMS_PER_SOURCE = 12;
 const MAX_DETAIL_FETCHES_PER_VENDOR = 5;
+const VENDOR_TIMEOUT_MS = 25_000;
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
+/* ===== 扫描分组（与空间版 SCAN_BATCHES 一致） ===== */
+export const SCAN_GROUPS: { key: string; label: string; vendors: string[]; scope: "deals" | "news" }[] = [
+  { key: "intl-a", label: "海外组 · OpenAI/Google/Claude 等", vendors: ["openai", "google", "anthropic", "microsoft", "xai"], scope: "deals" },
+  { key: "intl-b", label: "海外组 · Cursor/GitHub/Mistral 等", vendors: ["perplexity", "cursor", "github", "mistral", "meta", "nvidia"], scope: "deals" },
+  { key: "cn", label: "国产组 · 豆包/Kimi/通义/智谱等", vendors: ["doubao", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "baidu", "harness", "tencent"], scope: "deals" },
+  { key: "news", label: "AI 大事组", vendors: [], scope: "news" },
+];
+
+export type ScanSession = {
+  id: string;
+  expected: string[];
+  done: string[];
+  started_at: number;
+  finished: boolean;
+  cancelled: boolean;
+};
 
 export interface DealCand {
   vendorId: string;
   title: string;
-  summary: string;
-  valueLabel: string | null;
+  kind: string;
+  description: string;
+  valueLabel: string;
+  eligibility: string;
   claimUrl: string;
   sourceUrl: string;
+  sourceName: string;
   evidence: string;
-  deadline: string | null;
-  score: number;
+  deadlineMs: number | null;
+  points: number;
 }
 
 export interface NewsCand {
   vendorId: string;
   title: string;
   summary: string;
-  importance: "major" | "normal";
+  level: "major" | "notable" | "normal";
   sourceUrl: string;
+  sourceName: string;
   evidence: string;
-  publishedAt: string | null;
+  eventDate: string;
 }
 
 export interface ResetCand {
   vendorId: string;
-  product: string;
+  key: string;
+  service: string;
+  plan: string;
   ruleText: string;
-  resetCycle: "daily" | "weekly" | "monthly" | "one_time";
-  resetTime: string | null;
-  quotaLabel: string | null;
+  cycle: "rolling_5h" | "daily" | "weekly" | "monthly" | "one_time";
+  tz: string;
+  checkUrl: string;
   sourceUrl: string;
+  sourceName: string;
 }
 
 interface VendorResult {
@@ -111,7 +137,6 @@ function htmlToText(html: string): string {
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ");
-  // 页面截断可能切断 script 块：残留的未闭合 script 整段丢弃
   const dangling = noScript.search(/<script[\s>]/i);
   if (dangling >= 0) noScript = noScript.slice(0, dangling);
   const withBreaks = noScript.replace(
@@ -154,7 +179,6 @@ function segments(text: string): string[] {
 interface Anchor {
   href: string;
   text: string;
-  /** 同链接日期锚点的日期文本（如有） */
   dateText?: string;
 }
 
@@ -179,12 +203,10 @@ function extractAnchors(html: string, baseUrl: string): Anchor[] {
     if (text.length < 4) continue;
     const prev = byHref.get(abs.href);
     if (DATE_ONLY_RE.test(text)) {
-      // 日期锚点：只记录日期，不覆盖标题锚点
       if (prev) prev.dateText = prev.dateText ?? text;
       else byHref.set(abs.href, { href: abs.href, text: "", dateText: text });
       continue;
     }
-    // 同一链接保留文本最长的标题锚点
     if (!prev || text.length > prev.text.length) {
       byHref.set(abs.href, { href: abs.href, text, dateText: prev?.dateText });
     }
@@ -222,6 +244,8 @@ const PROMO_STRONG =
   /(限时免费|免费额度|免费试用|免费体验|新用户|新客|首月|低至|赠送|补贴|领取|开通即享|免费开通|free credits|free tier|no cost|limited[- ]time|discount|折)/i;
 const MAJOR_KW =
   /(发布|推出|上线|开源|重大|重磅|launch|introduc|release|announc|unveil|breakthrough|new model|generally available)/i;
+const NOTABLE_KW =
+  /(更新|升级|新增|支持|available|update|upgrade|now supports|rollout|expand|partnership|合作)/i;
 const RESET_KW =
   /(重置|每分钟|每日|每天|每周|每月|限额|速率限制|rate limit|requests per|tokens per|per day|per minute|per month|daily limit|monthly|usage limit|concurrency limit|赠送余额|免费额度|usage allowance|included usage|allowance|limited to)/i;
 const QUESTION_KW = /(是否|如何|怎么|？|\?)/;
@@ -235,7 +259,7 @@ function pickEvidence(segs: string[], kw: RegExp): string | null {
   return hit ? hit.slice(0, 240) : null;
 }
 
-function extractValueLabel(t: string): string | null {
+function extractValueLabel(t: string): string {
   const patterns = [
     /\$\s?[\d,]+(?:\.\d+)?\s*(?:credits?|USD|美元)?/i,
     /最高\s*[\d,]+(?:\.\d+)?\s*(?:万|亿)?\s*(?:元|美元|tokens?|额度)?/,
@@ -250,7 +274,54 @@ function extractValueLabel(t: string): string | null {
     const m = t.match(p);
     if (m && m[0].trim().length >= 2) return m[0].trim().slice(0, 24);
   }
-  return null;
+  return "";
+}
+
+/** 福利类型（与空间版 KIND_LABEL 对齐）：student / free_credit / trial / discount / event */
+function classifyKind(t: string): string {
+  if (/(学生|教育|student|education|校园)/i.test(t)) return "student";
+  if (/(折扣|优惠|半价|低至|discount|% off|\d\s*折|save \$)/i.test(t)) return "discount";
+  if (/(试用|体验|trial|try (it|now)|免费体验)/i.test(t)) return "trial";
+  if (/(限时|限量|活动|limited|活动价|大促)/i.test(t)) return "event";
+  return "free_credit";
+}
+
+/** 积分（空间版规则：按价值 10–50） */
+function pointsFor(valueLabel: string, blob: string, deadlineMs: number | null): number {
+  let p = 10;
+  const usd = valueLabel.match(/\$\s?([\d,]+(?:\.\d+)?)/);
+  const wan = valueLabel.match(/([\d,]+(?:\.\d+)?)\s*(万|亿)/);
+  if (usd) {
+    const v = parseFloat(usd[1].replace(/,/g, ""));
+    if (v >= 100) p = 50;
+    else if (v >= 40) p = 40;
+    else if (v >= 10) p = 30;
+    else p = 20;
+  } else if (wan) {
+    const v = parseFloat(wan[1].replace(/,/g, "")) * (wan[2] === "亿" ? 10000 : 1);
+    if (v >= 100) p = 50;
+    else if (v >= 10) p = 40;
+    else if (v >= 1) p = 30;
+    else p = 20;
+  } else if (valueLabel) {
+    p = 20;
+  }
+  if (/(免费额度|free credits|赠送)/i.test(blob)) p += 5;
+  if (deadlineMs != null) {
+    const days = (deadlineMs - Date.now()) / 86_400_000;
+    if (days >= 0 && days <= 7) p += 5;
+  }
+  return Math.max(10, Math.min(50, p));
+}
+
+/** 领取条件：只取原文里带条件语义的句子，取不到留空（不编造） */
+function extractEligibility(text: string): string {
+  const hit = segments(text).find(
+    (s) =>
+      /(需|要求|仅限|面向|资格|验证|eligible|eligibility|students? only|new users? only|注册.*即可|账号即可)/i.test(s) &&
+      !QUESTION_KW.test(s),
+  );
+  return hit ? hit.slice(0, 160) : "";
 }
 
 const MONTHS: Record<string, number> = {
@@ -271,7 +342,7 @@ function toIsoDate(y: number, mo: number, d: number, allowPast = false): string 
   return iso;
 }
 
-/** 截止日期：要求日期附近有截止语义（截止/至/until/through/by 等）或本身带完整年月日 */
+/** 截止日期：要求日期附近有截止语义（截止/至/until/through/by 等） */
 function extractDeadline(t: string): string | null {
   const near = (idx: number) => {
     const ctx = t.slice(Math.max(0, idx - 16), idx + 4);
@@ -303,23 +374,10 @@ function parseDateLoose(t: string): string | null {
   return null;
 }
 
-function scoreDeal(d: Omit<DealCand, "score">): number {
-  let s = 40;
-  if (d.valueLabel) s += 20;
-  const blob = `${d.title} ${d.evidence}`;
-  if (/(限时|limited)/i.test(blob)) s += 12;
-  if (/(免费额度|free credits|赠送|免费试用)/i.test(blob)) s += 8;
-  if (d.claimUrl !== d.sourceUrl) s += 5;
-  if (d.deadline) {
-    const days = (Date.parse(d.deadline) - Date.now()) / 86_400_000;
-    if (days >= 0 && days <= 7) s += 20;
-    else if (days > 7 && days <= 30) s += 10;
-  }
-  return Math.min(100, s);
-}
-
-function finalizeDeal(d: Omit<DealCand, "score">): DealCand {
-  return { ...d, score: scoreDeal(d) };
+function deadlineMsOf(iso: string | null): number | null {
+  if (!iso) return null;
+  const t = Date.parse(`${iso}T23:59:59+08:00`);
+  return Number.isNaN(t) ? null : t;
 }
 
 /** 列表锚点标题清洗：去分类/日期前缀与尾随日期，在摘要起始处或词边界截断 */
@@ -334,7 +392,6 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
   t = t.replace(/20\d{2}-\d{2}-\d{2}\s*(了解更多\s*>?)?\s*$/i, "").trim();
   t = t.replace(/^(20\d{2}-\d{2}-\d{2})\s+/, "");
   t = t.replace(/\s*(了解更多|查看详情|read more)\s*>?\s*$/i, "").trim();
-  // 标题+摘要粘连时，在 25 字后的摘要起始词处截断
   if (t.length > 70) {
     const cut = t.slice(25).search(/\s(Our|We|We're|We’re|Today|This|The|Introducing the)\s/);
     if (cut > 0 && 25 + cut <= 90) t = t.slice(0, 25 + cut);
@@ -343,7 +400,6 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
       t = t.slice(0, sp > 30 ? sp : 70);
     }
   }
-  // 去掉截断后残留的尾随虚词（"We're at"、"most" 等半截短语）
   t = t.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
   return { title: t.trim(), publishedAt };
 }
@@ -359,7 +415,7 @@ function extractPageTitle(html: string): string | null {
     if (m) t = cleanText(m[1]);
   }
   if (!t || t.length < 9) return null;
-  t = t.replace(/\s*[|]\s*[^|]{2,40}$/, "").trim(); // 去 " | 站点名" 后缀
+  t = t.replace(/\s*[|]\s*[^|]{2,40}$/, "").trim();
   return t.length >= 9 ? t.slice(0, 120) : null;
 }
 
@@ -377,7 +433,6 @@ function summaryMinusTitle(desc: string, title: string): string {
   let s = desc.trim();
   const norm = (x: string) => x.toLowerCase().replace(/[\s\p{P}]/gu, "");
   if (norm(s).startsWith(norm(title).slice(0, 30))) {
-    // 按字符对齐去掉标题前缀（容忍标点差异：逐字推进）
     let i = 0;
     let j = 0;
     const tChars = title.replace(/[\s\p{P}]/gu, "").toLowerCase();
@@ -421,7 +476,6 @@ interface RawItem {
 function tagText(block: string, tag: string): string {
   const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`, "i"));
   if (!m) return "";
-  // 先解码实体再剥标签：RSS 描述常把 HTML 转义成 &lt;img...&gt;，顺序反了会漏网
   return sanitizeText(m[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1"));
 }
 
@@ -478,7 +532,6 @@ function extractListing(html: string, src: SourceDef): RawItem[] {
     const { title, publishedAt } = cleanTitle(a.text);
     if (title.length < 9) continue;
     if (/^(next|previous|older|newer|skip|back|announcements?|developers?|news|blog|home|all|view all|see all|more)\b/i.test(title)) continue;
-    // 单个英文单词的短标题多为分类/导航链接
     if (!/\s/.test(title) && !/[\u4e00-\u9fff]/.test(title) && title.length < 15) continue;
     items.push({
       title,
@@ -501,7 +554,6 @@ function extractChangelog(text: string, pageUrl: string): RawItem[] {
   while ((m = dateRe.exec(flat)) !== null) {
     let d = parseDateLoose(m[1]);
     if (!d) {
-      // 无年份的 "November 2"：按当前年份补全
       const mm = m[1].match(/(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2})/i);
       if (mm) d = toIsoDate(new Date().getUTCFullYear(), MONTHS[mm[1].toLowerCase()], +mm[2], true);
     }
@@ -512,9 +564,8 @@ function extractChangelog(text: string, pageUrl: string): RawItem[] {
     const to = i + 1 < hits.length ? hits[i + 1].idx : Math.min(flat.length, from + 400);
     const chunk = flat.slice(from, to).replace(/^[\s:：·\-—)）]+/, "").trim();
     if (chunk.length < 14) continue;
-    if (/^[,，;；、]/.test(chunk)) continue; // 句中日期产生的碎片
-    if (/(FAQ|Privacy|Terms and Policies|REST Reference|API Docs|Legacy|Migrating to|Cookie)/.test(chunk.slice(0, 120))) continue; // 导航文本
-    // 标题取首句；过长则在 70 字词边界截断
+    if (/^[,，;；、]/.test(chunk)) continue;
+    if (/(FAQ|Privacy|Terms and Policies|REST Reference|API Docs|Legacy|Migrating to|Cookie)/.test(chunk.slice(0, 120))) continue;
     let title = chunk.split(/(?<=[。.!?])\s/)[0];
     if (title.length > 70) {
       const sp = title.lastIndexOf(" ", 70);
@@ -545,21 +596,28 @@ function titleSimilarity(a: string, b: string): number {
   return inter / (sa.size + sb.size - inter);
 }
 
-function extractPromoDeals(text: string, pageUrl: string, vendorId: string): DealCand[] {
+function makeDeal(partial: Omit<DealCand, "kind" | "points">): DealCand {
+  const blob = `${partial.title} ${partial.description} ${partial.evidence}`;
+  return {
+    ...partial,
+    kind: classifyKind(blob),
+    points: pointsFor(partial.valueLabel, blob, partial.deadlineMs),
+  };
+}
+
+function extractPromoDeals(text: string, pageUrl: string, vendor: VendorDef): DealCand[] {
   const deals: DealCand[] = [];
   for (const seg of segments(text)) {
     if (!PROMO_STRONG.test(seg) || QUESTION_KW.test(seg)) continue;
     if (seg.length < 14) continue;
-    if (/[|*`<>]/.test(seg)) continue; // markdown 表格/代码残渣
-    if (!/^[A-Za-z\u4e00-\u9fff]/.test(seg)) continue; // 残句
-    if (!/(\d|元|tokens|额度|免费)/i.test(seg)) continue; // 必须有金额/额度信息
-    // 中文导航式片段：多个短词空格分隔、无中文标点
+    if (/[|*`<>]/.test(seg)) continue;
+    if (!/^[A-Za-z\u4e00-\u9fff]/.test(seg)) continue;
+    if (!/(\d|元|tokens|额度|免费)/i.test(seg)) continue;
     const toks = seg.split(/\s+/);
     if (/[\u4e00-\u9fff]/.test(seg) && !/[，。；：]/.test(seg) && toks.length >= 4) {
       const avg = toks.reduce((n, t) => n + t.length, 0) / toks.length;
       if (avg <= 6.5) continue;
     }
-    // 标题取含强信号词的分句（原文）；过短则拼前一分句
     const clauses = seg.split(/[，,：:；;]/).map((c) => c.trim()).filter(Boolean);
     let ci = clauses.findIndex((c) => PROMO_STRONG.test(c));
     if (ci < 0) ci = 0;
@@ -568,19 +626,20 @@ function extractPromoDeals(text: string, pageUrl: string, vendorId: string): Dea
     if (title.length > 44) title = title.slice(0, 44);
     if (!/[a-zA-Z\u4e00-\u9fff]/.test(title) || /^\d/.test(title)) continue;
     if (deals.some((d) => titleSimilarity(d.title, title) >= 0.65)) continue;
-    // 截止日期在片段上下文窗口内找（日期常在相邻分句）
     const idx = text.indexOf(seg);
     const ctx = idx >= 0 ? text.slice(Math.max(0, idx - 40), idx + seg.length + 140) : seg;
     deals.push(
-      finalizeDeal({
-        vendorId,
+      makeDeal({
+        vendorId: vendor.id,
         title,
-        summary: seg.slice(0, 220),
+        description: seg.slice(0, 220),
         valueLabel: extractValueLabel(seg),
+        eligibility: extractEligibility(ctx),
         claimUrl: pageUrl,
         sourceUrl: pageUrl,
+        sourceName: vendor.name,
         evidence: seg.slice(0, 240),
-        deadline: extractDeadline(ctx),
+        deadlineMs: deadlineMsOf(extractDeadline(ctx)),
       }),
     );
     if (deals.length >= 4) break;
@@ -596,7 +655,7 @@ function looksLikeNav(s: string): boolean {
   return cap / words.length > 0.55;
 }
 
-function extractReset(text: string, src: SourceDef, vendorId: string): ResetCand | null {
+function extractReset(text: string, src: SourceDef, vendor: VendorDef): ResetCand | null {
   if (!src.resetProduct) return null;
   let best: { seg: string; score: number } | null = null;
   for (const seg of segments(text)) {
@@ -614,31 +673,28 @@ function extractReset(text: string, src: SourceDef, vendorId: string): ResetCand
   const acceptable =
     best.score >= 2 || (/(allowance|额度)/i.test(seg) && seg.length >= 25);
   if (!acceptable) return null;
-  const cycle: ResetCand["resetCycle"] = /(每月|per month|monthly)/i.test(seg)
-    ? "monthly"
-    : /(每周|weekly)/i.test(seg)
-      ? "weekly"
-      : /(赠送|新用户|一次性|开通即享)/.test(seg)
-        ? "one_time"
-        : "daily";
-  const quotaM =
-    seg.match(/[\d,]+\s*(?:requests?|tokens?|completions?|次|个请求|并发)(?:\s*(?:per|每)\s*(?:minute|day|month|分钟|天|月))?/i) ||
-    seg.match(/(RPM|TPM|RPD|速率限制|并发限制|免费额度|赠送余额)/i);
-  const timeM = seg.match(/(UTC\s*\d{1,2}:\d{2}|太平洋时间[^，。；;]{0,10}|midnight[^.]{0,24})/i);
-  const quotaRaw = quotaM ? quotaM[0].trim() : null;
-  const quotaLabel = quotaRaw
-    ? quotaRaw.length > 28
-      ? quotaRaw.slice(0, 28).replace(/\s+\S*$/, "").trim() || quotaRaw.slice(0, 28)
-      : quotaRaw
-    : null;
+  const cycle: ResetCand["cycle"] = /(5\s*小时|5-hour|five.hour|rolling)/i.test(seg)
+    ? "rolling_5h"
+    : /(每月|per month|monthly)/i.test(seg)
+      ? "monthly"
+      : /(每周|weekly)/i.test(seg)
+        ? "weekly"
+        : /(赠送|新用户|一次性|开通即享)/.test(seg)
+          ? "one_time"
+          : "daily";
+  const tz = /(太平洋|pacific)/i.test(seg) ? "America/Los_Angeles" : "Asia/Shanghai";
+  const slug = src.resetProduct.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "quota";
   return {
-    vendorId,
-    product: src.resetProduct,
+    vendorId: vendor.id,
+    key: `${vendor.id}-${slug}`,
+    service: src.resetProduct,
+    plan: "",
     ruleText: seg.slice(0, 220),
-    resetCycle: cycle,
-    resetTime: timeM ? timeM[0].trim() : null,
-    quotaLabel,
+    cycle,
+    tz,
+    checkUrl: "",
     sourceUrl: src.url,
+    sourceName: vendor.name,
   };
 }
 
@@ -649,11 +705,11 @@ async function enrichDealFromDetail(
   item: RawItem,
   budget: { left: number },
 ): Promise<DealCand | null> {
-  // 先用条目自带描述找证据
   let evidence = pickEvidence(segments(item.desc), DEAL_KW);
   let claimUrl = item.link;
   let deadline = extractDeadline(item.desc);
   let summary = item.desc.slice(0, 220) || item.title;
+  let eligibility = extractEligibility(item.desc);
 
   if ((!evidence || !deadline) && budget.left > 0) {
     budget.left--;
@@ -664,21 +720,24 @@ async function enrichDealFromDetail(
       evidence = evidence ?? pickEvidence(segs, DEAL_KW);
       deadline = deadline ?? extractDeadline(text);
       claimUrl = findClaimUrl(html, item.link, vendor) ?? item.link;
+      if (!eligibility) eligibility = extractEligibility(text);
       if (summary.length < 40 && segs.length) summary = segs.slice(0, 2).join(" ").slice(0, 220);
     } catch {
       // 详情页失败则退回条目证据；无证据则下方丢弃
     }
   }
   if (!evidence) return null; // 真实性门槛：无原文证据不入库
-  return finalizeDeal({
+  return makeDeal({
     vendorId: vendor.id,
     title: item.title,
-    summary: summary || evidence,
+    description: summary || evidence,
     valueLabel: extractValueLabel(`${item.title} ${evidence}`),
+    eligibility,
     claimUrl,
     sourceUrl: item.link,
+    sourceName: vendor.name,
     evidence,
-    deadline,
+    deadlineMs: deadlineMsOf(deadline),
   });
 }
 
@@ -711,32 +770,36 @@ async function enrichNews(
       // 详情页失败则保留列表摘要（可为空，不复制标题充数）
     }
   }
+  const level: NewsCand["level"] = MAJOR_KW.test(title)
+    ? "major"
+    : NOTABLE_KW.test(`${title} ${summary}`)
+      ? "notable"
+      : "normal";
+  const eventDate = (publishedAt ?? new Date().toISOString()).slice(0, 10);
   return {
     vendorId: vendor.id,
     title,
     summary: summary.slice(0, 220),
-    importance: MAJOR_KW.test(title) ? "major" : "normal",
+    level,
     sourceUrl: item.link,
+    sourceName: vendor.name,
     evidence,
-    publishedAt,
+    eventDate,
   };
 }
 
-export async function scanVendor(
-  vendor: VendorDef,
-  budget: { left: number },
-): Promise<VendorResult> {
+export async function scanVendor(vendor: VendorDef): Promise<VendorResult> {
   const result: VendorResult = { deals: [], news: [], resets: [] };
   const errors: string[] = [];
   const dealItems: RawItem[] = [];
   const newsItems: RawItem[] = [];
+  const budget = { left: MAX_DETAIL_FETCHES_PER_VENDOR };
 
   // 厂商内多来源并行抓取（单来源失败只记 error，不拖慢整家厂商）
   await Promise.all(
     vendor.sources.map(async (src) => {
       let raw: string;
       try {
-        // promo/changelog 页常把正文放在大段脚本之后，放宽截断上限
         const cap = src.kind === "promo" || src.kind === "changelog" ? 520_000 : MAX_PAGE_BYTES;
         raw = await fetchText(src.url, cap);
       } catch (e) {
@@ -753,10 +816,10 @@ export async function scanVendor(
           else newsItems.push(item);
         }
         if (src.kind === "promo" || src.promo) {
-          result.deals.push(...extractPromoDeals(htmlToText(raw), src.url, vendor.id));
+          result.deals.push(...extractPromoDeals(htmlToText(raw), src.url, vendor));
         }
         if (src.resetProduct) {
-          const r = extractReset(htmlToText(raw), src, vendor.id);
+          const r = extractReset(htmlToText(raw), src, vendor);
           if (r) result.resets.push(r);
         }
       } catch (e) {
@@ -774,7 +837,6 @@ export async function scanVendor(
     result.news.push(await enrichNews(vendor, item, budget));
   }
 
-  // 厂商内去重（同标题多来源合并）
   const dedupe = <T extends { title: string }>(arr: T[]): T[] => {
     const seen = new Set<string>();
     return arr.filter((x) => {
@@ -796,7 +858,7 @@ export async function scanVendor(
 
 /* ---------------- 落库 ---------------- */
 
-async function seedVendors(env: Env): Promise<void> {
+export async function seedVendors(env: Env): Promise<void> {
   const stmts = VENDORS.map((v) =>
     env.DB.prepare(
       `INSERT INTO vendors (id, name, brand_color, homepage) VALUES (?, ?, ?, ?)
@@ -816,130 +878,191 @@ async function persistResults(env: Env, results: VendorResult[]): Promise<BatchC
   const deals = results.flatMap((r) => r.deals);
   const news = results.flatMap((r) => r.news);
   const resets = results.flatMap((r) => r.resets);
-  const now = new Date().toISOString();
+  const now = Date.now();
   const counts: BatchCounts = { dealsNew: 0, dealsUpdated: 0, newsNew: 0 };
   if (!deals.length && !news.length && !resets.length) return counts;
 
-  // 预查已存在键，区分新增/更新
-  const existingDeals = new Set<string>();
+  // 预查已存在行：区分新增/更新，并检测内容变化（has_update）
+  const existingDeals = new Map<string, { title: string; description: string; value_label: string; deadline_ms: number | null }>();
   if (deals.length) {
     const keys = deals.map((d) => dedupeKey(d.vendorId, d.title));
     const ph = keys.map(() => "?").join(",");
     const { results: rows } = await env.DB.prepare(
-      `SELECT dedupe_key FROM deals WHERE dedupe_key IN (${ph})`,
+      `SELECT dedupe_key, title, description, value_label, deadline_ms FROM deals WHERE dedupe_key IN (${ph})`,
     )
       .bind(...keys)
-      .all<{ dedupe_key: string }>();
-    rows.forEach((r) => existingDeals.add(r.dedupe_key));
+      .all<{ dedupe_key: string; title: string; description: string; value_label: string; deadline_ms: number | null }>();
+    rows.forEach((r) => existingDeals.set(r.dedupe_key, r));
   }
-  const existingNews = new Set<string>();
+  const existingNews = new Map<string, { title: string; summary: string }>();
   if (news.length) {
     const keys = news.map((n) => dedupeKey(n.vendorId, n.title));
     const ph = keys.map(() => "?").join(",");
     const { results: rows } = await env.DB.prepare(
-      `SELECT dedupe_key FROM news_items WHERE dedupe_key IN (${ph})`,
+      `SELECT dedupe_key, title, summary FROM news_items WHERE dedupe_key IN (${ph})`,
     )
       .bind(...keys)
-      .all<{ dedupe_key: string }>();
-    rows.forEach((r) => existingNews.add(r.dedupe_key));
+      .all<{ dedupe_key: string; title: string; summary: string }>();
+    rows.forEach((r) => existingNews.set(r.dedupe_key, r));
   }
 
   const stmts: D1PreparedStatement[] = [];
   for (const d of deals) {
     const key = dedupeKey(d.vendorId, d.title);
-    if (existingDeals.has(key)) counts.dealsUpdated++;
+    const prev = existingDeals.get(key);
+    if (prev) counts.dealsUpdated++;
     else counts.dealsNew++;
+    const changed =
+      prev != null &&
+      (prev.title !== sanitizeText(d.title) ||
+        prev.description !== sanitizeText(d.description) ||
+        prev.value_label !== d.valueLabel ||
+        prev.deadline_ms !== d.deadlineMs);
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO deals (vendor_id, title, summary, value_label, claim_url, source_url, evidence, deadline, score, status, dedupe_key, fetched_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)
-         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, value_label=excluded.value_label,
-           claim_url=excluded.claim_url, evidence=excluded.evidence, deadline=excluded.deadline,
-           score=excluded.score, status='active', fetched_at=excluded.fetched_at, updated_at=excluded.updated_at`,
+        `INSERT INTO deals (vendor_id, title, kind, description, value_label, eligibility, claim_url, source_url, source_name, evidence, deadline_ms, points, has_update, origin, dedupe_key, discovered_at, verified_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?, ?)
+         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, kind=excluded.kind, description=excluded.description,
+           value_label=excluded.value_label, eligibility=excluded.eligibility, claim_url=excluded.claim_url,
+           source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
+           deadline_ms=excluded.deadline_ms, points=excluded.points,
+           has_update=CASE WHEN ? THEN 1 ELSE deals.has_update END,
+           verified_at=excluded.verified_at, updated_at=excluded.updated_at`,
       ).bind(
-        d.vendorId, sanitizeText(d.title), sanitizeText(d.summary), d.valueLabel, d.claimUrl, d.sourceUrl,
-        sanitizeText(d.evidence), d.deadline, d.score, key, now, now,
+        d.vendorId, sanitizeText(d.title), d.kind, sanitizeText(d.description), d.valueLabel,
+        sanitizeText(d.eligibility), d.claimUrl, d.sourceUrl, d.sourceName,
+        sanitizeText(d.evidence), d.deadlineMs, d.points, key, now, now, now, changed ? 1 : 0,
       ),
     );
   }
   for (const n of news) {
     const key = dedupeKey(n.vendorId, n.title);
-    if (!existingNews.has(key)) counts.newsNew++;
+    const prev = existingNews.get(key);
+    if (!prev) counts.newsNew++;
+    const changed =
+      prev != null && (prev.title !== sanitizeText(n.title) || prev.summary !== sanitizeText(n.summary));
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO news_items (vendor_id, title, summary, importance, source_url, evidence, published_at, dedupe_key, fetched_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, importance=excluded.importance,
-           evidence=excluded.evidence, published_at=COALESCE(excluded.published_at, news_items.published_at),
-           fetched_at=excluded.fetched_at`,
-      ).bind(n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.importance, n.sourceUrl, sanitizeText(n.evidence), n.publishedAt, key, now),
+        `INSERT INTO news_items (vendor_id, title, summary, level, source_url, source_name, evidence, event_date, has_update, origin, dedupe_key, discovered_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?)
+         ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, level=excluded.level,
+           source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
+           event_date=excluded.event_date,
+           has_update=CASE WHEN ? THEN 1 ELSE news_items.has_update END,
+           updated_at=excluded.updated_at`,
+      ).bind(
+        n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.level, n.sourceUrl,
+        n.sourceName, sanitizeText(n.evidence), n.eventDate, key, now, now, changed ? 1 : 0,
+      ),
     );
   }
   for (const r of resets) {
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO reset_rules (vendor_id, product, rule_text, reset_cycle, reset_time, quota_label, source_url, verified_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(vendor_id, product) DO UPDATE SET rule_text=excluded.rule_text, reset_cycle=excluded.reset_cycle,
-           reset_time=excluded.reset_time, quota_label=excluded.quota_label, source_url=excluded.source_url,
-           verified_at=excluded.verified_at`,
-      ).bind(r.vendorId, r.product, sanitizeText(r.ruleText), r.resetCycle, r.resetTime, r.quotaLabel ? sanitizeText(r.quotaLabel) : null, r.sourceUrl, now),
+        `INSERT INTO reset_rules (key, vendor_id, service, plan, rule_text, cycle, tz, check_url, source_url, source_name, verified_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET rule_text=excluded.rule_text, cycle=excluded.cycle, tz=excluded.tz,
+           source_url=excluded.source_url, source_name=excluded.source_name, verified_at=excluded.verified_at`,
+      ).bind(r.key, r.vendorId, r.service, r.plan, sanitizeText(r.ruleText), r.cycle, r.tz, r.checkUrl, r.sourceUrl, r.sourceName, now),
     );
   }
   if (stmts.length) await env.DB.batch(stmts);
   return counts;
 }
 
-async function expireDeals(env: Env): Promise<void> {
-  await env.DB.prepare(
-    "UPDATE deals SET status='expired' WHERE status='active' AND deadline IS NOT NULL AND deadline < date('now')",
-  ).run();
-}
-
 /**
- * 清理脏数据与失效条目：本轮成功抓到数据的厂商，其旧轮次条目（fetched_at 早于本轮开始）
- * 视为已被新数据取代或已从来源消失，删除之（新提取的标题变化不会留下旧脏行）。
+ * 清理失效条目：本轮成功抓到数据的厂商，其旧轮次 scan 条目（updated_at 早于本轮开始）
+ * 视为已从来源消失，删除之——但带用户状态/收藏的条目与种子条目永不删除，
+ * 已清除（cleared）条目保留行以防复活（读取时过滤）。
  */
-async function cleanupStaleRows(env: Env, runId: number): Promise<void> {
-  const run = await env.DB.prepare("SELECT started_at FROM scan_runs WHERE id=?")
-    .bind(runId)
-    .first<{ started_at: string }>();
-  if (!run) return;
-  const startedIso = run.started_at.replace(" ", "T");
+async function cleanupStaleRows(env: Env, runStartedAt: number): Promise<void> {
   const { results: vendors } = await env.DB.prepare(
     `SELECT DISTINCT vendor_id FROM (
-       SELECT vendor_id FROM deals WHERE fetched_at >= ?
-       UNION SELECT vendor_id FROM news_items WHERE fetched_at >= ?
+       SELECT vendor_id FROM deals WHERE updated_at >= ?
+       UNION SELECT vendor_id FROM news_items WHERE updated_at >= ?
      )`,
   )
-    .bind(startedIso, startedIso)
+    .bind(runStartedAt, runStartedAt)
     .all<{ vendor_id: string }>();
   if (!vendors.length) return;
   const ids = vendors.map((v) => v.vendor_id);
   const ph = ids.map(() => "?").join(",");
   await env.DB.batch([
-    env.DB.prepare(`DELETE FROM deals WHERE vendor_id IN (${ph}) AND fetched_at < ?`).bind(...ids, startedIso),
-    env.DB.prepare(`DELETE FROM news_items WHERE vendor_id IN (${ph}) AND fetched_at < ?`).bind(...ids, startedIso),
+    env.DB.prepare(
+      `DELETE FROM deals WHERE vendor_id IN (${ph}) AND origin='scan' AND updated_at < ?
+       AND id NOT IN (SELECT item_id FROM item_states WHERE item_type='deal')
+       AND id NOT IN (SELECT item_id FROM favorites WHERE item_type='deal')`,
+    ).bind(...ids, runStartedAt),
+    env.DB.prepare(
+      `DELETE FROM news_items WHERE vendor_id IN (${ph}) AND origin='scan' AND updated_at < ?
+       AND id NOT IN (SELECT item_id FROM item_states WHERE item_type='news')
+       AND id NOT IN (SELECT item_id FROM favorites WHERE item_type='news')`,
+    ).bind(...ids, runStartedAt),
   ]);
 }
 
-/* ---------------- 扫描调度（分批链式） ---------------- */
+/* ---------------- 扫描会话与调度（4 组链式） ---------------- */
+
+async function getMeta(env: Env, key: string): Promise<string | null> {
+  const row = await env.DB.prepare("SELECT value FROM meta WHERE key=?").bind(key).first<{ value: string }>();
+  return row?.value ?? null;
+}
+
+async function setMeta(env: Env, key: string, value: string): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+  )
+    .bind(key, value)
+    .run();
+}
+
+export async function readSession(env: Env): Promise<ScanSession | null> {
+  const raw = await getMeta(env, "scan_session");
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw) as ScanSession;
+    if (!s || typeof s.id !== "string" || !Array.isArray(s.expected)) return null;
+    return {
+      id: s.id,
+      expected: s.expected.filter((x): x is string => typeof x === "string"),
+      done: Array.isArray(s.done) ? s.done.filter((x): x is string => typeof x === "string") : [],
+      started_at: typeof s.started_at === "number" ? s.started_at : 0,
+      finished: s.finished === true,
+      cancelled: s.cancelled === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeSession(env: Env, s: ScanSession): Promise<void> {
+  await setMeta(env, "scan_session", JSON.stringify(s));
+}
 
 export async function startScan(
   env: Env,
   trigger: "manual" | "cron" | "ci",
-): Promise<number> {
+  groups: string[] = SCAN_GROUPS.map((g) => g.key),
+): Promise<{ runId: number; session: ScanSession }> {
   await seedVendors(env);
   const run = await env.DB.prepare(
-    "INSERT INTO scan_runs (trigger, vendors_total) VALUES (?, ?) RETURNING id",
+    "INSERT INTO scan_runs (trigger, status, started_at) VALUES (?, 'running', ?) RETURNING id",
   )
-    .bind(trigger, VENDORS.length)
+    .bind(trigger, Date.now())
     .first<{ id: number }>();
-  return run!.id;
+  const session: ScanSession = {
+    id: `run-${run!.id}`,
+    expected: groups,
+    done: [],
+    started_at: Date.now(),
+    finished: false,
+    cancelled: false,
+  };
+  await writeSession(env, session);
+  await setMeta(env, "scan_in_progress", "1");
+  await setMeta(env, "scan_started_at", String(session.started_at));
+  return { runId: run!.id, session };
 }
-
-/** 单厂商总超时：超时即跳过并记录 error，保证整轮扫描必然终止 */
-const VENDOR_TIMEOUT_MS = 25_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return Promise.race([
@@ -950,98 +1073,109 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   ]);
 }
 
+async function chainNext(env: Env, origin: string, runId: number, groupKey: string): Promise<void> {
+  const body = JSON.stringify({ run: runId, group: groupKey });
+  const init: RequestInit = {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+  };
+  let ok = false;
+  for (let attempt = 0; attempt < 2 && !ok; attempt++) {
+    try {
+      const res = env.SELF
+        ? await env.SELF.fetch(`${SELF_ORIGIN}/api/scan/step`, init)
+        : await fetch(`${origin}/api/scan/step`, init);
+      ok = res.ok;
+    } catch {
+      ok = false;
+    }
+  }
+  // 链断时由 /api/radar 轮询自愈推进（见 index.ts），这里不报错
+}
+
 /**
- * 处理一批厂商（from 起 BATCH_SIZE 家）：批内并行抓取，
- * 每家完成立即落库并原子更新 scan_runs 进度（前端轮询即可看到先到的结果），
- * 未完则自调用 /api/scan/step 推进下一批；完成则过期下架并标记 done。
+ * 处理一组：组内厂商并行抓取，每家完成即落库；组完成写入 session.done，
+ * 全部组完成则收尾（清理失效条目、写 last_scan_at、标记 finished）。
+ * news 组：各厂商新闻已随福利组提取，本组做新闻侧收尾（清理与计数）后完成。
  */
-export async function processScanBatch(
+export async function processScanGroup(
   env: Env,
   runId: number,
-  from: number,
+  groupKey: string,
   origin: string,
 ): Promise<void> {
-  // 批次认领锁：同一批次只允许一个 invocation 执行（45 秒 > 单批最长耗时）
+  const session = await readSession(env);
+  if (!session || session.id !== `run-${runId}` || session.finished || session.cancelled) return;
+  if (session.done.includes(groupKey)) return;
+  const group = SCAN_GROUPS.find((g) => g.key === groupKey);
+  if (!group) return;
+
+  // 认领锁：同一组只跑一次（step_claimed_at 45 秒内视为占用）
   const claim = await env.DB.prepare(
-    `UPDATE scan_runs SET step_claimed_at=datetime('now')
-     WHERE id=? AND status='running' AND vendors_done=?
-       AND (step_claimed_at IS NULL OR step_claimed_at < datetime('now','-45 seconds'))`,
+    `UPDATE scan_runs SET step_claimed_at=?, current_group=? WHERE id=? AND status='running'
+     AND (current_group IS NULL OR current_group<>? OR step_claimed_at IS NULL OR step_claimed_at < ?)`,
   )
-    .bind(runId, from)
+    .bind(Date.now(), groupKey, runId, groupKey, Date.now() - 45_000)
     .run();
-  if (claim.meta.changes !== 1) return;
+  if (!claim.meta.changes) return;
 
-  const batch = VENDORS.slice(from, from + BATCH_SIZE);
   const errors: string[] = [];
-
-  await Promise.all(
-    batch.map(async (vendor) => {
-      // 每家厂商独立的详情页抓取预算，避免批次内前面的厂商吃光预算
-      const budget = { left: MAX_DETAIL_FETCHES_PER_VENDOR };
-      let counts: BatchCounts = { dealsNew: 0, dealsUpdated: 0, newsNew: 0 };
-      try {
-        const r = await withTimeout(scanVendor(vendor, budget), VENDOR_TIMEOUT_MS, vendor.id);
-        if (r.error) errors.push(`${vendor.id}: ${r.error}`);
-        counts = await persistResults(env, [r]);
-      } catch (e) {
-        errors.push(`${vendor.id}: ${e instanceof Error ? e.message : String(e)}`);
-      }
-      await env.DB.prepare(
-        `UPDATE scan_runs SET vendors_done=vendors_done+1, deals_new=deals_new+?,
-           deals_updated=deals_updated+?, news_new=news_new+? WHERE id=?`,
-      )
-        .bind(counts.dealsNew, counts.dealsUpdated, counts.newsNew, runId)
-        .run();
-    }),
-  );
-
-  const doneCount = Math.min(from + batch.length, VENDORS.length);
+  if (group.scope === "deals") {
+    const vendors = VENDORS.filter((v) => group.vendors.includes(v.id) && v.sources.length > 0);
+    await Promise.all(
+      vendors.map(async (vendor) => {
+        try {
+          const result = await withTimeout(scanVendor(vendor), VENDOR_TIMEOUT_MS, vendor.id);
+          await persistResults(env, [result]);
+          if (result.error) errors.push(`${vendor.id}: ${result.error}`);
+        } catch (e) {
+          errors.push(`${vendor.id}: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }),
+    );
+  }
   if (errors.length) {
-    const row = await env.DB.prepare("SELECT error FROM scan_runs WHERE id=?")
-      .bind(runId)
-      .first<{ error: string | null }>();
-    const mergedError = [row?.error, ...errors].filter(Boolean).join(" | ");
-    await env.DB.prepare("UPDATE scan_runs SET error=? WHERE id=?").bind(mergedError, runId).run();
+    await env.DB.prepare(
+      "UPDATE scan_runs SET error=COALESCE(error,'') || ? WHERE id=?",
+    )
+      .bind(` | [${groupKey}] ${errors.join(" | ")}`, runId)
+      .run();
   }
 
-  if (doneCount < VENDORS.length) {
-    // 链式推进下一批：优先 Service Binding 自调用（独立 invocation，不随当前 isolate 回收）。
-    // 若轮询自愈已抢先推进（step 返回 stale），视为推进成功，绝不能因此把整轮标失败。
-    let chained = false;
-    let lastErr = "";
-    for (let attempt = 0; attempt < 2 && !chained; attempt++) {
-      try {
-        const stepReq = new Request(`${origin}/api/scan/step`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ run: runId, from: doneCount }),
-        });
-        const res = env.SELF ? await env.SELF.fetch(stepReq) : await fetch(stepReq);
-        const ack = (await res.json().catch(() => null)) as { ok?: boolean; reason?: string } | null;
-        if (ack?.ok) chained = true;
-        else if (ack?.reason === "stale step") chained = true; // 已被自愈推进或批次已认领
-        else lastErr = `step not accepted: HTTP ${res.status}`;
-      } catch (e) {
-        lastErr = e instanceof Error ? e.message : String(e);
-      }
-    }
-    if (!chained) {
-      // 链式推进失败不直接判死：释放认领锁，GET 轮询自愈会在数秒内接续推进；
-      // 若自愈也无法推进，5 分钟 stale 回收会给出终态，绝不永久 running。
-      await env.DB.prepare(
-        "UPDATE scan_runs SET step_claimed_at=NULL, error=COALESCE(error,'') || ? WHERE id=?",
-      )
-        .bind(` | chain: ${lastErr}`, runId)
-        .run();
-    }
+  // 组完成：写入 session（重读防并发覆盖）
+  const fresh = await readSession(env);
+  if (!fresh || fresh.id !== session.id || fresh.cancelled) return;
+  const done = [...new Set([...fresh.done, groupKey])];
+  const allDone = fresh.expected.every((k) => done.includes(k));
+  const next: ScanSession = { ...fresh, done, finished: allDone };
+  await writeSession(env, next);
+
+  if (allDone) {
+    await cleanupStaleRows(env, fresh.started_at);
+    await setMeta(env, "last_scan_at", String(Date.now()));
+    await setMeta(env, "scan_in_progress", "0");
+    await env.DB.prepare(
+      "UPDATE scan_runs SET status='done', finished_at=? WHERE id=? AND status='running'",
+    )
+      .bind(Date.now(), runId)
+      .run();
     return;
   }
+  const nextGroup = fresh.expected.find((k) => !done.includes(k));
+  if (nextGroup) await chainNext(env, origin, runId, nextGroup);
+}
 
-  await expireDeals(env);
-  await cleanupStaleRows(env, runId);
+/** 取消扫描：停会话（已到达结果保留），链式推进随之停止 */
+export async function cancelScan(env: Env): Promise<void> {
+  const session = await readSession(env);
+  if (session && !session.finished) {
+    await writeSession(env, { ...session, finished: true, cancelled: true });
+  }
+  await setMeta(env, "scan_in_progress", "0");
   await env.DB.prepare(
-    "UPDATE scan_runs SET status='done', finished_at=datetime('now') WHERE id=?",
+    "UPDATE scan_runs SET status='cancelled', finished_at=? WHERE status='running'",
   )
-    .bind(runId)
+    .bind(Date.now())
     .run();
 }
