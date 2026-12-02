@@ -228,6 +228,7 @@ const BYLINE_RE =
 function isBoilerplate(s: string): boolean {
   if (BOILERPLATE_RE.test(s)) return true;
   if (BYLINE_RE.test(s.trim())) return true;
+  if (s.length <= 90 && /\b(january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}, \d{4}\s+by\s+/i.test(s)) return true;
   if (/\\/.test(s)) return true;
   if (/^(home|blog|news|docs|documentation|support|pricing|products|solutions|company|about|contact|login|sign in|get started)(\s*[|·\/]\s*\w+){2,}$/i.test(s.trim())) return true;
   return false;
@@ -568,18 +569,38 @@ function titleCore(t: string): string {
 
 function pickSummary(title: string, candidates: string[], max = 220): string {
   const core = titleCore(title);
+  const titleLike = (c: string) =>
+    /tech blog|技术博客/i.test(c) && /tech blog|技术博客/i.test(title);
   for (const c of candidates) {
-    if (!c || isBoilerplate(c)) continue;
+    if (!c || isBoilerplate(c) || titleLike(c)) continue;
     const rest = summaryMinusTitle(c, core);
     if (rest.length >= 20 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
     if (c.length >= 40 && !overlapsTitle(c, core) && rest.length >= 12) return finishSummary(rest, max);
   }
   for (const c of candidates) {
-    if (!c || isBoilerplate(c)) continue;
+    if (!c || isBoilerplate(c) || titleLike(c)) continue;
     const rest = summaryMinusTitle(c, core);
     if (rest.length >= 12 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
   }
   return "";
+}
+
+/**
+ * 标题补全（正文首句版）：og:title 比列表标题短时，用详情页正文里
+ * 以标题为前缀开头的完整首句补全（≤120 词边界）。
+ */
+function completeTitleFromSegs(title: string, segs: string[]): string {
+  const core = titleCore(title);
+  const norm = (x: string) => x.toLowerCase().replace(/[\s\p{P}]/gu, "");
+  const prefix = norm(core).slice(0, 30);
+  if (prefix.length < 15) return title;
+  for (const seg of segs) {
+    if (!norm(seg).startsWith(prefix)) continue;
+    const sentence = seg.split(/(?<=[。！？])|(?<=[.!?])\s+(?=[A-Z\u4e00-\u9fff])/)[0].trim();
+    const cand = truncateWords(dedupeTitleSelf(sentence), 120, false);
+    if (cand.length > core.length) return cand;
+  }
+  return title;
 }
 
 /** 摘要收尾：去尾部标点簇；非句末结尾的长摘要补省略号（不半词裸结尾） */
@@ -869,6 +890,7 @@ async function enrichDealFromDetail(
       title = fullerTitle(title, extractPageTitle(html));
       const text = htmlToText(html);
       const segs = segments(text);
+      title = completeTitleFromSegs(title, segs);
       evidence = evidence ?? pickEvidence(segs, DEAL_KW);
       deadline = deadline ?? extractDeadline(text);
       claimUrl = findClaimUrl(html, item.link, vendor) ?? item.link;
@@ -911,6 +933,7 @@ async function enrichNews(
       title = fullerTitle(title, extractPageTitle(html));
       publishedAt = publishedAt ?? extractPublishedMeta(html);
       const segs = segments(htmlToText(html));
+      title = completeTitleFromSegs(title, segs);
       const good = segs.find(
         (s) => s.length >= 40 && !looksLikeNav(s) && summaryMinusTitle(s, title).length >= 30,
       );
@@ -1339,6 +1362,13 @@ function looksTruncatedTitle(t: string): boolean {
   return t.length >= 40 && /[a-z]$/.test(t) && !/[。！？.!?…」”）)]$/.test(t);
 }
 
+/** 半截标题兜底：切掉残词并去掉尾随介词/连词，绝不留半词结尾 */
+function trimTitleTail(t: string): string {
+  let out = t.replace(/\s+\S+$/, "").trim();
+  out = out.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
+  return out;
+}
+
 function rowNeedsRepair(title: string, summary: string, valueLabel: string | null): boolean {
   if (isBoilerplate(summary) || isBoilerplate(title)) return true;
   if (titleCore(title) !== title.trim()) return true;
@@ -1373,11 +1403,43 @@ export async function repairStoredData(
     "SELECT id, vendor_id, title, summary, source_url, evidence FROM news_items ORDER BY id",
   ).all<{ id: number; vendor_id: string; title: string; summary: string; source_url: string; evidence: string }>();
 
+  /* 重复行合并：同标题核心只留信息最全的一条（有摘要优先，其次 id 小） */
+  const normKey = (t: string) => titleCore(t).toLowerCase().replace(/[\s\p{P}]/gu, "");
+  const dedupeRows = async <T extends { id: number; title: string }>(
+    rows: T[],
+    table: string,
+    type: string,
+    score: (r: T) => number,
+  ): Promise<T[]> => {
+    const groups = new Map<string, T[]>();
+    for (const r of rows) {
+      const k = normKey(r.title);
+      if (!k) continue;
+      groups.set(k, [...(groups.get(k) ?? []), r]);
+    }
+    const keep: T[] = [];
+    for (const r of rows) {
+      const g = groups.get(normKey(r.title)) ?? [r];
+      if (g.length <= 1) { keep.push(r); continue; }
+      const best = [...g].sort((a, b) => score(b) - score(a) || a.id - b.id)[0];
+      if (r.id === best.id) keep.push(r);
+      else {
+        await env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id).run();
+        await env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id).run();
+        await env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id).run();
+        fixed.push(`dedupe-${type}#${r.id} ${r.title.slice(0, 40)}`);
+      }
+    }
+    return keep;
+  };
+  const dealRowsDeduped = await dedupeRows(dealRows, "deals", "deal", (r) => (r.description?.length ?? 0) + (r.value_label ? 10 : 0));
+  const newsRowsDeduped = await dedupeRows(newsRows, "news_items", "news", (r) => r.summary?.length ?? 0);
+
   const attempted = new Set<string>(JSON.parse((await getMeta(env, "repair_attempted")) ?? "[]") as string[]);
-  const todoDeals = dealRows.filter(
+  const todoDeals = dealRowsDeduped.filter(
     (r) => !attempted.has(`d${r.id}`) && rowNeedsRepair(r.title, r.description ?? "", r.value_label ?? ""),
   );
-  const todoNews = newsRows.filter(
+  const todoNews = newsRowsDeduped.filter(
     (r) =>
       !attempted.has(`n${r.id}`) &&
       (rowNeedsRepair(r.title, r.summary ?? "", null) || !(r.summary ?? "").trim()),
@@ -1402,11 +1464,11 @@ export async function repairStoredData(
     let valueLabel = r.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${r.eligibility ?? ""}`);
     if ((looksTruncatedTitle(title) || !description || !valueLabel) && r.source_url) {
       const d = await fetchDetail(r.source_url);
-      title = fullerTitle(title, d.title);
+      title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
       description = pickSummary(title, [r.description ?? "", ...d.segs]) || description;
       valueLabel = valueLabel || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${d.segs.join(" ")}`);
     }
-    if (looksTruncatedTitle(title)) title = title.replace(/\s+\S+$/, "").trim();
+    if (looksTruncatedTitle(title)) title = trimTitleTail(title);
     await env.DB.prepare(
       "UPDATE deals SET title=?, description=?, value_label=?, dedupe_key=?, updated_at=? WHERE id=?",
     )
@@ -1431,10 +1493,10 @@ export async function repairStoredData(
     let summary = pickSummary(title, [r.summary ?? "", r.evidence ?? ""]);
     if ((looksTruncatedTitle(title) || !summary) && r.source_url) {
       const d = await fetchDetail(r.source_url);
-      title = fullerTitle(title, d.title);
+      title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
       summary = pickSummary(title, [r.summary ?? "", ...d.segs]) || summary;
     }
-    if (looksTruncatedTitle(title)) title = title.replace(/\s+\S+$/, "").trim();
+    if (looksTruncatedTitle(title)) title = trimTitleTail(title);
     await env.DB.prepare("UPDATE news_items SET title=?, summary=?, dedupe_key=?, updated_at=? WHERE id=?")
       .bind(sanitizeText(title), sanitizeText(summary), dedupeKey(r.vendor_id, title), now, r.id)
       .run()
