@@ -42,7 +42,7 @@ export const VENDORS: VendorDef[] = [
   {
     id: "openai",
     name: "OpenAI / Codex",
-    brandColor: "#0a0a0a",
+    brandColor: "#000000",
     homepage: "https://openai.com",
     claimHosts: ["openai.com", "chatgpt.com"],
     sources: [
@@ -56,9 +56,9 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "gemini",
+    id: "google",
     name: "Google Gemini",
-    brandColor: "#1a73e8",
+    brandColor: "#ffffff",
     homepage: "https://gemini.google.com",
     claimHosts: ["google.com", "google.dev"],
     sources: [
@@ -72,7 +72,7 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "claude",
+    id: "anthropic",
     name: "Anthropic Claude",
     brandColor: "#d97757",
     homepage: "https://www.anthropic.com",
@@ -94,8 +94,8 @@ export const VENDORS: VendorDef[] = [
   },
   {
     id: "microsoft",
-    name: "Microsoft",
-    brandColor: "#f2f2f2",
+    name: "Microsoft Copilot",
+    brandColor: "#ffffff",
     homepage: "https://www.microsoft.com",
     claimHosts: ["microsoft.com"],
     sources: [
@@ -105,7 +105,7 @@ export const VENDORS: VendorDef[] = [
   {
     id: "cursor",
     name: "Cursor",
-    brandColor: "#111111",
+    brandColor: "#000000",
     homepage: "https://www.cursor.com",
     claimHosts: ["cursor.com"],
     sources: [
@@ -124,7 +124,7 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "copilot",
+    id: "github",
     name: "GitHub Copilot",
     brandColor: "#24292f",
     homepage: "https://github.com/features/copilot",
@@ -156,7 +156,7 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "kimi",
+    id: "moonshot",
     name: "Kimi / Moonshot",
     brandColor: "#000000",
     homepage: "https://www.kimi.com",
@@ -178,7 +178,7 @@ export const VENDORS: VendorDef[] = [
   {
     id: "deepseek",
     name: "DeepSeek",
-    brandColor: "#0b3d91",
+    brandColor: "#4d6bfe",
     homepage: "https://www.deepseek.com",
     claimHosts: ["deepseek.com"],
     sources: [
@@ -199,8 +199,8 @@ export const VENDORS: VendorDef[] = [
   },
   {
     id: "doubao",
-    name: "豆包",
-    brandColor: "#3370ff",
+    name: "豆包 / 字节跳动",
+    brandColor: "#325ae4",
     homepage: "https://www.volcengine.com",
     claimHosts: ["volcengine.com"],
     sources: [
@@ -215,7 +215,7 @@ export const VENDORS: VendorDef[] = [
   },
   {
     id: "qwen",
-    name: "通义千问",
+    name: "通义千问 Qwen",
     brandColor: "#6c3ce9",
     homepage: "https://www.aliyun.com/product/bailian",
     claimHosts: ["aliyun.com"],
@@ -229,7 +229,7 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "glm",
+    id: "zhipu",
     name: "智谱 GLM",
     brandColor: "#3859ff",
     homepage: "https://open.bigmodel.cn",
@@ -251,7 +251,7 @@ export const VENDORS: VendorDef[] = [
   {
     id: "minimax",
     name: "MiniMax",
-    brandColor: "#111111",
+    brandColor: "#16161a",
     homepage: "https://www.minimaxi.com",
     claimHosts: ["minimaxi.com", "minimax.cn"],
     sources: [
@@ -264,9 +264,9 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "ernie",
-    name: "文心一言",
-    brandColor: "#315efb",
+    id: "baidu",
+    name: "文心一言 / 百度",
+    brandColor: "#306eff",
     homepage: "https://yiyan.baidu.com",
     claimHosts: ["baidu.com"],
     sources: [
@@ -278,7 +278,7 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "hunyuan",
+    id: "tencent",
     name: "腾讯混元",
     brandColor: "#0052d9",
     homepage: "https://hunyuan.tencent.com",
@@ -311,7 +311,7 @@ export const VENDORS: VendorDef[] = [
   {
     id: "meta",
     name: "Meta",
-    brandColor: "#0082fb",
+    brandColor: "#ffffff",
     homepage: "https://about.fb.com",
     claimHosts: ["fb.com", "meta.com"],
     newsFilter: "(\\bAI\\b|artificial intelligence|Llama|agent|model|Muse)",
@@ -330,7 +330,7 @@ export const VENDORS: VendorDef[] = [
     ],
   },
   {
-    id: "grok",
+    id: "xai",
     name: "xAI Grok",
     brandColor: "#000000",
     homepage: "https://x.ai",
@@ -342,5 +342,22 @@ export const VENDORS: VendorDef[] = [
         note: "xAI 官方文档发布说明（x.ai 主站对抓取返回 403，改用官方文档站）",
       },
     ],
+  },
+
+  {
+    id: "harness",
+    name: "Harness",
+    brandColor: "#5b21b6",
+    homepage: "https://www.harness.io",
+    claimHosts: ["harness.io"],
+    sources: [],
+  },
+  {
+    id: "other",
+    name: "其他",
+    brandColor: "#3a3a3f",
+    homepage: "",
+    claimHosts: [],
+    sources: [],
   },
 ];
