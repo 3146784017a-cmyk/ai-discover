@@ -112,6 +112,13 @@ export function dedupeKey(vendorId: string, title: string): string {
   return `${vendorId}:${normTitle(title)}`;
 }
 
+/** 翻译字段键哈希（与 repair 内 hashOf 同算法，translation_pending/done 共用） */
+function fieldHash(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
 function hostOfUrl(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, "");
@@ -1317,12 +1324,15 @@ async function resolveDisplayFields(
   jobs: DisplayJob[],
 ): Promise<{
   displays: string[];
+  /** 每字段是否仍欠一次中文翻译（译失败/原文已变但保留旧中文展示） */
+  pending: boolean[];
   translated: number;
   failed: number;
   debug: { source: string; raw: string; reason: string }[];
   method: string;
 }> {
   const displays: string[] = new Array(jobs.length).fill("");
+  const pending: boolean[] = new Array(jobs.length).fill(false);
   const queueIdx: number[] = [];
   jobs.forEach((j, i) => {
     if (!needsTranslation(j.original)) {
@@ -1346,19 +1356,23 @@ async function resolveDisplayFields(
     queueIdx.forEach((jobIdx, k) => {
       const t = out.texts[k];
       const j = jobs[jobIdx];
-      if (t != null) {
+      /* 中文闸门（第三阶段）：译文仍英文主导视为失败，绝不用英文覆盖已有中文展示；
+         失败时保留旧中文展示（原文变化记 pending 待 repair 重译），无旧展示才暂用原文
+         并由雷达可见性闸门暂缓上架，repair 译完自动可见。 */
+      if (t != null && !needsTranslation(t)) {
         displays[jobIdx] = t;
         translated++;
       } else {
         failed++;
+        pending[jobIdx] = true;
         displays[jobIdx] =
-          j.prevDisplay && j.prevOriginal === j.original && j.prevDisplay ? j.prevDisplay : j.original;
+          j.prevDisplay && !needsTranslation(j.prevDisplay) ? j.prevDisplay : j.original;
       }
     });
   }
   /* 展示值统一抛光：机翻残留词/来源尾注/日期残片在出口处清掉，新旧行同一口径 */
   for (let i = 0; i < displays.length; i++) displays[i] = polishZhText(displays[i]);
-  return { displays, translated, failed, debug, method };
+  return { displays, pending, translated, failed, debug, method };
 }
 
 export async function persistResults(env: Env, results: VendorResult[]): Promise<BatchCounts> {
@@ -1496,16 +1510,23 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") || prev.dedupe_key.startsWith("import:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
     return { d, prev, key, nextKey, changed, oTitle, oDesc, oElig };
   });
-  const dealDisplays = (
-    await resolveDisplayFields(
-      env,
-      dealEntries.flatMap((e) => [
-        { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
-        { original: e.oDesc, prevDisplay: e.prev?.description ?? null, prevOriginal: e.prev ? e.prev.original_description || e.prev.description : null },
-        { original: e.oElig, prevDisplay: e.prev?.eligibility ?? null, prevOriginal: e.prev ? e.prev.original_eligibility || e.prev.eligibility : null },
-      ]),
-    )
-  ).displays;
+  const dealResolved = await resolveDisplayFields(
+    env,
+    dealEntries.flatMap((e) => [
+      { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
+      { original: e.oDesc, prevDisplay: e.prev?.description ?? null, prevOriginal: e.prev ? e.prev.original_description || e.prev.description : null },
+      { original: e.oElig, prevDisplay: e.prev?.eligibility ?? null, prevOriginal: e.prev ? e.prev.original_eligibility || e.prev.eligibility : null },
+    ]),
+  );
+  const dealDisplays = dealResolved.displays;
+  const pendingKeys = new Set<string>();
+  dealEntries.forEach((e, i) => {
+    if (!e.prev) return;
+    const fields: Array<[string, string]> = [["title", e.oTitle], ["description", e.oDesc], ["eligibility", e.oElig]];
+    fields.forEach(([field, original], k) => {
+      if (dealResolved.pending[i * 3 + k]) pendingKeys.add(`d${e.prev!.id}:${field}:${fieldHash(original)}`);
+    });
+  });
   dealEntries.forEach((e, i) => {
     const d = e.d;
     const dTitle = dealDisplays[i * 3];
@@ -1568,15 +1589,21 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") || prev.dedupe_key.startsWith("import:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
     return { n, prev, key, nextKey, changed, oTitle, oSummary };
   });
-  const newsDisplays = (
-    await resolveDisplayFields(
-      env,
-      newsEntries.flatMap((e) => [
-        { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
-        { original: e.oSummary, prevDisplay: e.prev?.summary ?? null, prevOriginal: e.prev ? e.prev.original_summary || e.prev.summary : null },
-      ]),
-    )
-  ).displays;
+  const newsResolved = await resolveDisplayFields(
+    env,
+    newsEntries.flatMap((e) => [
+      { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
+      { original: e.oSummary, prevDisplay: e.prev?.summary ?? null, prevOriginal: e.prev ? e.prev.original_summary || e.prev.summary : null },
+    ]),
+  );
+  const newsDisplays = newsResolved.displays;
+  newsEntries.forEach((e, i) => {
+    if (!e.prev) return;
+    const fields: Array<[string, string]> = [["title", e.oTitle], ["summary", e.oSummary]];
+    fields.forEach(([field, original], k) => {
+      if (newsResolved.pending[i * 2 + k]) pendingKeys.add(`n${e.prev!.id}:${field}:${fieldHash(original)}`);
+    });
+  });
   newsEntries.forEach((e, i) => {
     const n = e.n;
     const dTitle = newsDisplays[i * 2];
@@ -1654,6 +1681,11 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     }
   }
   if (stmts.length) await env.DB.batch(stmts);
+  if (pendingKeys.size) {
+    const prevPending = new Set<string>(JSON.parse((await getMeta(env, "translation_pending")) ?? "[]") as string[]);
+    for (const k of pendingKeys) prevPending.add(k);
+    await setMeta(env, "translation_pending", JSON.stringify([...prevPending]));
+  }
   return counts;
 }
 
@@ -2509,12 +2541,23 @@ export async function repairStoredData(
     return h.toString(36);
   };
   const tAttempts = JSON.parse((await getMeta(env, "translation_attempts")) ?? "{}") as Record<string, number>;
-  /* 已完成集：译文通过校验即记完成，避免译后仍触发 needsTranslation 启发式的字段无限重译 */
+  /* 已完成集：仅当展示字段实际为中文时才算完成（第三阶段纠正误标：
+     展示仍英文主导的键一律剔除完成集，重新送译） */
   const tDone = new Set<string>(JSON.parse((await getMeta(env, "translation_done")) ?? "[]") as string[]);
+  const tPending = new Set<string>(JSON.parse((await getMeta(env, "translation_pending")) ?? "[]") as string[]);
+  for (const st of dealState.values()) {
+    if (needsTranslation(st.title)) tDone.delete(`d${st.id}:title:${hashOf(st.oTitle)}`);
+    if (needsTranslation(st.description)) tDone.delete(`d${st.id}:description:${hashOf(st.oDesc)}`);
+    if (needsTranslation(st.eligibility)) tDone.delete(`d${st.id}:eligibility:${hashOf(st.oElig)}`);
+  }
+  for (const st of newsState.values()) {
+    if (needsTranslation(st.title)) tDone.delete(`n${st.id}:title:${hashOf(st.oTitle)}`);
+    if (needsTranslation(st.summary)) tDone.delete(`n${st.id}:summary:${hashOf(st.oSummary)}`);
+  }
   interface TJob { key: string; type: "deal" | "news"; id: number; field: string; original: string }
   const tjobs: TJob[] = [];
   const pushJob = (display: string, job: TJob): void => {
-    if (needsTranslation(display) && !tDone.has(job.key)) tjobs.push(job);
+    if ((needsTranslation(display) || tPending.has(job.key)) && !tDone.has(job.key)) tjobs.push(job);
   };
   for (const st of dealState.values()) {
     pushJob(st.title, { key: `d${st.id}:title:${hashOf(st.oTitle)}`, type: "deal", id: st.id, field: "title", original: st.oTitle });
@@ -2526,17 +2569,19 @@ export async function repairStoredData(
     pushJob(st.summary, { key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
   }
   const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 6);
-  const capped = runnable.slice(0, 8);
+  const capped = runnable.slice(0, 16);
   if (capped.length) {
     const out = await translateTexts(env, capped.map((j) => j.original));
     collectDebug(out.debug, out.method);
     const touchedDeals = new Set<number>();
     const touchedNews = new Set<number>();
     capped.forEach((j, k) => {
-      const t = out.texts[k] != null ? polishZhText(out.texts[k]!) : null;
+      const rawT = out.texts[k] != null ? polishZhText(out.texts[k]!) : null;
+      const t = rawT != null && !needsTranslation(rawT) ? rawT : null;
       if (t != null) {
         translated++;
         tDone.add(j.key);
+        tPending.delete(j.key);
         if (j.type === "deal") {
           const st = dealState.get(j.id)!;
           if (j.field === "title") st.title = t;
@@ -2574,6 +2619,7 @@ export async function repairStoredData(
   }
   await setMeta(env, "translation_attempts", JSON.stringify(tAttempts));
   await setMeta(env, "translation_done", JSON.stringify([...tDone]));
+  await setMeta(env, "translation_pending", JSON.stringify([...tPending]));
   /* 存量繁体清理 + 生硬标题润色：展示字段含繁体字则转简体落库；
      已知机翻生硬标题按原文子串替换为润色版 */
   const TITLE_POLISH: Array<[string, string]> = [
@@ -2634,7 +2680,7 @@ export async function repairStoredData(
   /* 剩余量：清洗未跑完 + 仍有可重试的未译展示字段的行 */
   let translationRemaining = 0;
   const fieldLeft = (display: string, key: string): boolean =>
-    needsTranslation(display) && (tAttempts[key] ?? 0) < 6 && !tDone.has(key);
+    (needsTranslation(display) || tPending.has(key)) && (tAttempts[key] ?? 0) < 6 && !tDone.has(key);
   for (const st of dealState.values()) {
     if (
       fieldLeft(st.title, `d${st.id}:title:${hashOf(st.oTitle)}`) ||

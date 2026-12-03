@@ -33,6 +33,7 @@ startScan,
 type Env,
 } from "./scan";
 import { IMPORTED_DEALS } from "./imported-deals";
+import { needsTranslation } from "./translate";
 import { VENDORS} from "./sources";
 
 /* ---------------- Schema（新版，与 db/schema.sql 一致） ---------------- */
@@ -1033,6 +1034,8 @@ read_at: st === "read"? at: null,
 };
 })
 .filter((d) => d.state!== "cleared");
+/* 中文可见性闸门（第三阶段）：展示字段仍英文主导的条目暂缓上架，repair 译完自动可见 */
+deals.splice(0, deals.length, ...deals.filter((d) => !needsTranslation(d.title) && !needsTranslation(d.description) && !needsTranslation(d.eligibility) && !needsTranslation(d.value_label)));
 
 const subscribedVendors = new Set(
 keptResets.filter((r) => subscribed.includes(r.key as string)).map((r) => r.vendor_id as string),
@@ -1081,6 +1084,7 @@ read_at: st === "read" || st === "dismissed"? at: null,
 };
 })
 .filter((n) => n.state!== "cleared");
+news.splice(0, news.length, ...news.filter((n) => !needsTranslation(n.title) && !needsTranslation(n.summary)));
 
 const claimed = deals.filter((d) => d.state === "claimed");
 const visibleDealIds = new Set(deals.map((d) => d.id));

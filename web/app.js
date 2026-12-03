@@ -1296,7 +1296,7 @@ function scanControlHtml() {
 function scanGroupsHtml() {
   const p = state.data?.scan_progress;
   const groups = p?.groups ?? [];
-  if (!groups.length || (!p.active && !p.finished && state.scan.phase !== "scanning")) return "";
+  if (!groups.length || (!p.active && state.scan.phase !== "scanning")) return "";
   /* 本地刚启动扫描、后端新会话未回传时：全部组按进行中（◐）显示，不沿用上一轮的 ✓ */
   const justStarted = state.scan.phase === "scanning" && !p.active;
   const items = groups
@@ -1339,8 +1339,6 @@ function heroHtml(d) {
       <button type="button" class="glass-chip" data-action="goto-tab" data-tab="radar" aria-label="跳到今日发现看待领取福利"><span class="chip-dot" style="background:var(--sys-blue)"></span>待领取 <span class="tnum font-bold">${pendingCount}</span></button>
       <button type="button" class="glass-chip" data-action="goto-tab" data-tab="radar" aria-label="跳到今日发现看临近截止的福利"><span class="chip-dot" style="background:var(--sys-orange)"></span>快截止 <span class="tnum font-bold">${urgentCount}</span></button>
       <button type="button" class="glass-chip" data-action="goto-tab" data-tab="news" aria-label="跳到 AI 大事"><span class="chip-dot" style="background:var(--sys-purple)"></span>未读大事 <span class="tnum font-bold">${unreadCount}</span></button>
-      ${d && d.hasReminders && !d.showRemindersPanel ? `<button type="button" class="glass-chip" data-action="reminders-open" aria-label="打开提醒中心，共 ${d.remindersCount} 条提醒"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M6 16v-5a6 6 0 1 1 12 0v5l1.2 2.4a.6.6 0 0 1-.54.9H5.34a.6.6 0 0 1-.54-.9L6 16Z" fill="var(--sys-orange)"/><circle cx="12" cy="21" r="1.6" fill="var(--sys-orange)"/></svg>提醒 <span class="tnum rounded-full px-1.5 py-px text-[11px] font-bold text-white" style="background:var(--sys-red)">${d.remindersCount}</span></button>` : ""}
-      ${d && d.readCount > 0 ? `<span class="glass-chip" style="color:var(--dim)"><span class="chip-dot" style="background:var(--faint)"></span>已读 ${d.readCount} 条在页尾</span>` : ""}
     </div>
     <p class="mt-4 flex items-center gap-2 text-xs tx-dim">
       <span class="breath-dot h-2 w-2 shrink-0 rounded-full" style="background:var(--sys-green)" aria-hidden="true"></span>
@@ -1432,29 +1430,29 @@ function chipsHtml() {
 function featuredCardHtml(deal) {
   const theme = dealTheme(deal);
   const brand = dealBrand(deal);
-  const dk = theme.dark;
+  const dk = true;
   const remain = deal.expires_at != null ? deal.expires_at - state.now : null;
   const claimed = deal.state === "claimed";
   const urgent = remain != null && remain > 0 && remain <= 3 * 86400e3;
   const txMain = dk ? "#ffffff" : "var(--text)";
   const txSub = dk ? "rgba(255,255,255,0.55)" : "var(--dim)";
   const txBody = dk ? "rgba(255,255,255,0.84)" : "rgba(29,29,31,0.86)";
-  const bSolid = dk ? BTN_DARK_SOLID : BTN_PRIMARY;
-  const bHC = hcClass(theme);
+  const bClaim = dk ? "btn-pill pill-claim-f" : "btn-pill pill-claim";
+  const bHC = "btn-pill pill-neutral";
   const watermark = brand.icon
     ? `<span style="opacity:0.16;display:block">${brandMark(brand, 118, dk ? "#ffffff" : theme.solid)}</span>`
     : esc(brand.glyph);
   const fBtns = [];
-  if (deal.claim_link && !claimed) fBtns.push(`<a class="${bSolid}" href="${esc(deal.claim_link)}" target="_blank" rel="noreferrer" aria-label="去官方页领取今日精选：${esc(deal.title)}">去领取</a>`);
+  if (deal.claim_link && !claimed) fBtns.push(`<a class="${bClaim}" href="${esc(deal.claim_link)}" target="_blank" rel="noreferrer" aria-label="去官方页领取今日精选：${esc(deal.title)}">去领取</a>`);
   if (claimed) {
     fBtns.push(`<button type="button" class="${bHC}" data-action="featured-state" data-id="${deal.id}" data-next="pending" aria-label="撤销已领取：${esc(deal.title)}">撤销已领取</button>`);
   } else {
-    fBtns.push(`<button type="button" class="${bHC}" data-action="featured-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}">${ICO_CHECK}已领取</button>`);
-    fBtns.push(`<button type="button" class="${bHC}" data-action="featured-state" data-id="${deal.id}" data-next="snoozed" aria-label="稍后提醒：${esc(deal.title)}">${ICO_CLOCK}稍后</button>`);
+    fBtns.push(`<button type="button" class="${bHC} pill-claimed" data-action="featured-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}"><span class="pill-check">✓</span>已领取</button>`);
+    fBtns.push(`<button type="button" class="${bHC} pill-snooze" data-action="featured-state" data-id="${deal.id}" data-next="snoozed" aria-label="稍后提醒：${esc(deal.title)}">稍后</button>`);
   }
-  fBtns.push(`<button type="button" class="${bHC}" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析今日精选：${esc(deal.title)}">${ICO_ASK}问 AI</button>`);
-  if (!claimed) fBtns.push(`<button type="button" class="${bHC} btn-read-thumb" data-action="featured-state" data-id="${deal.id}" data-next="read" aria-label="标记已读（看过但不领）：${esc(deal.title)}">${ICO_CHECK}已读</button>`);
-  return `<article class="editorial-card featured-card${dk ? "" : " is-light"}" data-featured-card="${deal.id}" data-open="deal" data-id="${deal.id}" style="background:${esc(theme.bg)};cursor:pointer" aria-label="今日精选：${esc(deal.title)}">
+  fBtns.push(`<button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析今日精选：${esc(deal.title)}">问 AI</button>`);
+  const fReadBtn = !claimed ? `<button type="button" class="${bHC} pill-read" data-action="featured-state" data-id="${deal.id}" data-next="read" aria-label="标记已读（看过但不领）：${esc(deal.title)}">已读</button>` : "";
+  return `<article class="editorial-card featured-card" data-featured-card="${deal.id}" data-open="deal" data-id="${deal.id}" style="background:linear-gradient(160deg, #17181c 0%, #0a0a0c 55%, #101014 100%);cursor:pointer" aria-label="今日精选：${esc(deal.title)}">
     <div class="featured-art" data-depth="0.6" aria-hidden="true">
       <span class="glow" style="width:190px;height:190px;right:-30px;top:-80px;background:${esc(theme.glow)};opacity:0.55"></span>
       <span class="glow" style="width:130px;height:130px;left:30%;bottom:-80px;background:${esc(theme.glow2)};opacity:0.34;animation-delay:1.4s"></span>
@@ -1469,24 +1467,17 @@ function featuredCardHtml(deal) {
         ${deal.featured_reason ? `<span class="glass-chip shrink-0" style="color:${dk ? "#ffffff" : esc(theme.accent)};background:${dk ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.55)"};font-size:11.5px">${esc(deal.featured_reason)}</span>` : ""}
         ${deal.favorite ? favBadge() : ""}
       </div>
-      <div class="featured-vendor-row mt-3 flex items-center gap-3">
-        ${vendorBlock(brand, 44)}
-        <div class="min-w-0 flex-1">
-          <p class="truncate text-[15px] font-semibold leading-tight" style="color:${txMain}">${esc(dealVendorLabel(deal))}</p>
-          <p class="mt-1 truncate text-xs leading-tight" style="color:${txSub}">${esc(KIND_LABEL[deal.kind] ?? deal.kind)}${fmtDate(deal.verified_at) ? ` · 核实于 ${fmtDate(deal.verified_at)}` : ""} · ${esc(deal.source_name ?? "")}</p>
-        </div>
-      </div>
       <p class="featured-desc" style="color:${txBody}">${esc(deal.description)}</p>
       ${deal.eligibility ? `<p class="featured-elig" style="color:${txSub}">领取条件：${esc(deal.eligibility)}</p>` : `<p class="featured-elig" aria-hidden="true">&nbsp;</p>`}
       <div class="featured-bottom">
-        <div class="featured-actions btn-grid n${fBtns.length}">
+        <div class="pill-row featured-actions">
           ${fBtns.join("")}
-          ${deal.source_url ? `<a class="featured-source-link gs-full inline-flex items-center px-1 text-xs font-medium" style="color:${esc(theme.accent)}" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">来源 →</a>` : ""}
+          ${deal.source_url ? `<a class="featured-source-link" style="color:${dk ? "#8ab8ff" : "var(--link)"}" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">来源 →</a>` : ""}
         </div>
+        ${fReadBtn ? `<div class="pill-row pill-row-read">${fReadBtn}</div>` : ""}
         <div class="featured-valuerow">
           <p class="featured-status" style="color:${claimed ? (dk ? "#8df0a8" : "var(--green)") : txSub}">${claimed ? `✓ 已领取 · +${deal.points} 分` : "待领取"}</p>
           <div class="featured-value">
-            <span class="featured-value-eyebrow">价值</span>
             ${deal.value_label ? `<span class="featured-value-badge tnum" style="background:${esc(theme.badgeBg)};border-color:${esc(theme.badgeBorder)}"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="${BOLT_PATH}" fill="${esc(theme.accent)}"/></svg>${esc(deal.value_label)}</span>` : ""}
             ${remain != null && remain > 0
               ? `<span class="featured-value-sub tnum" style="color:${urgent ? (dk ? "#ffc46b" : "#b64400") : dk ? "rgba(255,255,255,0.72)" : "var(--dim)"}">◷ 剩 ${fmtCountdown(remain)} 截止</span>`
@@ -1580,8 +1571,8 @@ function dealCardHtml(deal, opts = {}) {
   const urgent = remain != null && remain > 0 && remain <= 3 * 86400e3;
   const txDk = dk ? "#ffffff" : undefined;
   const tdDk = dk ? "rgba(255,255,255,0.60)" : undefined;
-  const bHC = hcClass(theme);
-  const bPrimary = dk ? BTN_DARK_SOLID : BTN_PRIMARY;
+  const bHC = "btn-pill pill-neutral";
+  const bPrimary = "btn-pill pill-claim";
   const statusText = expired
     ? "已过期"
     : claimed
@@ -1593,16 +1584,17 @@ function dealCardHtml(deal, opts = {}) {
           : "待领取";
   /* 状态行（每张福利卡都有）：左=状态（待领取/已领取/已读…），右=价值徽章
      （右下角，内含价值文案）+ 截止标签（长期有效/剩 X 截止）在其旁，与空间版一致 */
-  const deadlineLabel = expired
-    ? `<span class="text-[11.5px] font-semibold" style="color:${tdDk ?? "var(--dim)"}">已到期</span>`
+  /* 倒计时独立一行（空间版）：摘要下方左对齐小字，不与价值胶囊同排 */
+  const countdownLine = expired
+    ? `<p class="deal-countdown" style="color:${tdDk ?? "var(--dim)"}">已到期</p>`
     : remain != null && remain > 0
-      ? `<span class="tnum text-[11.5px] font-semibold" style="color:${urgent ? (dk ? "#ffc46b" : "#b64400") : tdDk ?? "var(--dim)"}">◷ 剩 ${fmtCountdown(remain)} 截止</span>`
-      : `<span class="text-[11.5px] font-semibold" style="color:${tdDk ?? "var(--dim)"}">◷ 长期有效</span>`;
-  const valueFooter = `<div class="mt-4 flex items-center justify-between gap-4 border-t pt-3" style="border-color:${dk ? "rgba(255,255,255,0.16)" : "var(--border)"}">
-        <p class="text-xs font-medium" style="color:${claimed ? (dk ? "#7ee2a0" : "var(--green)") : tdDk ?? "var(--dim)"}">${esc(statusText)}</p>
-        <div class="flex flex-none items-center gap-2">
-          ${deal.value_label ? `<span class="tnum inline-flex items-center gap-1" style="border-radius:999px;padding:0.4rem 0.8rem;font-size:14px;font-weight:800;line-height:1.25;color:#ffffff;background:${esc(theme.badgeBg)};border:1px solid ${esc(theme.badgeBorder)};box-shadow:inset 0 1px 0 rgba(255,255,255,0.3)"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="${BOLT_PATH}" fill="currentColor"/></svg>${esc(deal.value_label)}</span>` : ""}
-          ${deadlineLabel}
+      ? `<p class="deal-countdown tnum" style="color:${urgent ? (dk ? "#ffc46b" : "#b64400") : txDk ?? "var(--text)"}">剩 ${fmtCountdown(remain)}</p>`
+      : `<p class="deal-countdown" style="color:${tdDk ?? "var(--dim)"}">长期有效 · 无固定截止</p>`;
+  const valueFooter = `<div class="deal-valuefooter" style="border-color:${dk ? "rgba(255,255,255,0.16)" : "var(--border)"}">
+        <p class="deal-status" style="color:${claimed ? (dk ? "#7ee2a0" : "var(--green)") : tdDk ?? "var(--dim)"}">${esc(statusText)}</p>
+        <div class="deal-valueblock">
+          <span class="deal-value-eyebrow" style="color:${tdDk ?? "var(--dim)"}">价值</span>
+          ${deal.value_label ? `<span class="deal-value-pill tnum" style="background:${esc(theme.badgeBg)};border-color:${esc(theme.badgeBorder)}"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="${BOLT_PATH}" fill="currentColor"/></svg>${esc(deal.value_label)}</span>` : ""}
         </div>
       </div>`;
   const showClearX = !!opts.clear && expired && !claimed && !isRead;
@@ -1626,40 +1618,40 @@ function dealCardHtml(deal, opts = {}) {
   if (isRead) {
     const btns = [];
     if (deal.claim_link && !expired) btns.push(`<a class="${bPrimary}" href="${esc(deal.claim_link)}" target="_blank" rel="noreferrer" aria-label="去官方页领取：${esc(deal.title)}">去领取 →</a>`);
-    if (!expired) btns.push(`<button type="button" class="${bHC}" data-action="deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}">${ICO_CHECK}已领取</button>`);
+    if (!expired) btns.push(`<button type="button" class="${bHC} pill-claimed" data-action="deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}"><span class="pill-check">✓</span>已领取</button>`);
     btns.push(`<button type="button" class="${bHC}" data-action="deal-state" data-id="${deal.id}" data-next="pending" aria-label="恢复为待领取：${esc(deal.title)}">恢复待领取</button>`);
-    btns.push(`<button type="button" class="${bHC}" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">${ICO_ASK}问 AI</button>`);
-    actions = `<div class="deal-actions btn-grid n${btns.length} mt-4">${btns.join("")}</div>`;
+    btns.push(`<button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">问 AI</button>`);
+    actions = `<div class="pill-row deal-actions">${btns.join("")}</div>`;
   } else if (!expired) {
     const btns = [];
     if (deal.claim_link && !claimed) btns.push(`<a class="${bPrimary}" href="${esc(deal.claim_link)}" target="_blank" rel="noreferrer" aria-label="去官方页领取：${esc(deal.title)}">去领取 →</a>`);
     if (claimed) {
-      btns.push(`<span class="inline-flex items-center justify-center gap-1.5 rounded-full px-3 text-sm font-bold" style="${dk ? `background:linear-gradient(180deg, rgba(255,255,255,${theme.deep ? "0.52" : "0.44"}), rgba(255,255,255,${theme.deep ? "0.49" : "0.40"}));color:#1d1d1f;border:1px solid rgba(255,255,255,0.65);box-shadow:inset 0 1px 0 rgba(255,255,255,0.68), 0 0 0 1px rgba(0,0,0,0.10), 0 4px 14px rgba(0,0,0,0.20);-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)` : "background:linear-gradient(180deg, rgba(24,24,28,0.56), rgba(24,24,28,0.62));color:#ffffff;text-shadow:0 1px 3px rgba(0,0,0,0.35);border:1px solid rgba(255,255,255,0.45);box-shadow:inset 0 1px 0 rgba(255,255,255,0.40), 0 4px 14px rgba(0,0,0,0.18);-webkit-backdrop-filter:blur(16px) saturate(1.4);backdrop-filter:blur(16px) saturate(1.4)"}"><span style="color:${dk ? "#06401a" : "#7df0a0"};font-weight:800">✓</span>已领取 · +${deal.points} 分</span>`);
+      btns.push(`<span class="btn-pill pill-claimed is-done"><span class="pill-check">✓</span>已领取 · +${deal.points} 分</span>`);
       btns.push(`<button type="button" class="${bHC}" data-action="deal-state" data-id="${deal.id}" data-next="pending" aria-label="撤销已领取：${esc(deal.title)}">撤销</button>`);
     } else {
-      btns.push(`<button type="button" class="${bHC}" data-action="deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}">${ICO_CHECK}已领取</button>`);
-      btns.push(`<button type="button" class="${bHC}" data-action="deal-state" data-id="${deal.id}" data-next="snoozed" aria-label="稍后提醒：${esc(deal.title)}">${ICO_CLOCK}稍后</button>`);
+      btns.push(`<button type="button" class="${bHC} pill-claimed" data-action="deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}"><span class="pill-check">✓</span>已领取</button>`);
+      btns.push(`<button type="button" class="${bHC} pill-snooze" data-action="deal-state" data-id="${deal.id}" data-next="snoozed" aria-label="稍后提醒：${esc(deal.title)}">稍后</button>`);
     }
-    btns.push(`<button type="button" class="${bHC}" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">${ICO_ASK}问 AI</button>`);
-    if (!claimed) btns.push(`<button type="button" class="${bHC} btn-read-thumb" data-action="deal-state" data-id="${deal.id}" data-next="read" aria-label="标记已读（看过但不领）：${esc(deal.title)}">${ICO_CHECK}已读</button>`);
-    actions = `<div class="deal-actions btn-grid n${btns.length} mt-4">${btns.join("")}</div>`;
+    btns.push(`<button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">问 AI</button>`);
+    if (!claimed) btns.push(`<button type="button" class="${bHC} pill-read" data-action="deal-state" data-id="${deal.id}" data-next="read" aria-label="标记已读（看过但不领）：${esc(deal.title)}">已读</button>`);
+    actions = `<div class="pill-row deal-actions">${btns.join("")}</div>`;
   }
   const expiredActions =
     expired && !isRead
-      ? `<div class="deal-actions btn-grid n1 mt-4"><button type="button" class="${bHC}" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">${ICO_ASK}问 AI</button></div>`
+      ? `<div class="pill-row deal-actions"><button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">问 AI</button></div>`
       : "";
-  const inner = `<article class="${dk ? "editorial-card" : "apple-card"} p-5 ${expired || isRead ? "opacity-60" : ""} cursor-pointer" data-open="deal" data-id="${deal.id}" style="background:${esc(theme.bg)}${dk ? ";color:#ffffff" : ""}">
+  const inner = `<article class="${dk ? "editorial-card" : "apple-card"} card-pad ${expired || isRead ? "opacity-60" : ""} cursor-pointer" data-open="deal" data-id="${deal.id}" style="background:${esc(theme.bg)}${dk ? ";color:#ffffff" : ""}">
     ${glows}
     <span class="brand-band" style="background:linear-gradient(90deg, ${esc(brand.accent)}, transparent 78%)" aria-hidden="true"></span>
     ${xBtn}
     <div class="relative flex items-center gap-3 ${showClearX || showDismissX ? "pr-11" : ""}">
-      ${vendorBlock(brand, 44)}
+      ${vendorBlock(brand, 46)}
       <div class="min-w-0 flex-1">
-        <p class="flex items-center gap-1.5 text-sm font-semibold" style="color:${txDk ?? "var(--text)"}">
+        <p class="flex items-center gap-1.5 text-[16px] font-semibold" style="color:${txDk ?? "var(--text)"}">
           ${isUnread ? `<span class="h-2 w-2 shrink-0 rounded-full" style="background:var(--sys-blue)" aria-label="未读"></span>` : ""}
           <span class="truncate">${esc(dealVendorLabel(deal))}</span>
         </p>
-        <p class="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+        <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px]">
           <span class="font-medium" style="color:${dk ? esc(theme.accent) : esc(brand.accent)}">${esc(KIND_LABEL[deal.kind] ?? deal.kind)}</span>
           ${deal.favorite ? favBadge() : ""}
           ${isRead ? `<span style="color:${tdDk ?? "var(--dim)"}">· 已读 · 没领</span>` : ""}
@@ -1667,10 +1659,9 @@ function dealCardHtml(deal, opts = {}) {
         </p>
       </div>
     </div>
-    <h3 class="card-title deal-title relative mt-3" style="color:${txDk ?? "var(--text)"}">${esc(deal.title)}</h3>
-    <p class="deal-desc body-text relative mt-2 opacity-90" style="color:${txDk ?? "var(--text)"}">${esc(deal.description)}</p>
-    ${deal.eligibility ? `<p class="deal-elig relative mt-2 text-xs leading-relaxed" style="color:${tdDk ?? "var(--dim)"}">领取条件：${esc(deal.eligibility)}</p>` : ""}
-    ${metaRow}
+    <h3 class="deal-title relative" style="color:${txDk ?? "var(--text)"}">${esc(deal.title)}</h3>
+    <p class="deal-desc relative" style="color:${txDk ?? "var(--text)"}">${esc(deal.description)}</p>
+    ${countdownLine}
     ${actions}
     ${expiredActions}
     ${valueFooter}
@@ -1705,31 +1696,31 @@ function newsCardHtml(item, opts = {}) {
     ? `<span class="glow" aria-hidden="true" style="position:absolute;width:150px;height:150px;right:-40px;top:-80px;border-radius:999px;filter:blur(38px);background:${esc(theme.glow)};opacity:0.4;animation:glow-drift 9s ease-in-out infinite alternate"></span>
        <span class="glow" aria-hidden="true" style="position:absolute;width:110px;height:110px;left:-30px;bottom:-70px;border-radius:999px;filter:blur(38px);background:${esc(theme.glow2)};opacity:0.22;animation:glow-drift 11s ease-in-out infinite alternate"></span>`
     : `<span class="brand-band" style="background:linear-gradient(90deg, ${esc(brand.accent)}, transparent 78%)" aria-hidden="true"></span>`;
-  const inner = `<article class="${dark ? "editorial-card" : "apple-card"} p-5 ${isRead || isDismissed ? "opacity-60" : ""} cursor-pointer" data-open="news" data-id="${item.id}" style="background:${esc(theme.bg)}">
+  const inner = `<article class="${dark ? "editorial-card" : "apple-card"} card-pad ${isRead || isDismissed ? "opacity-60" : ""} cursor-pointer" data-open="news" data-id="${item.id}" style="background:${esc(theme.bg)}">
     ${showX ? cardX(`忽略这条大事：${item.title}`, dark, `data-action="news-x" data-id="${item.id}" data-next="dismissed"`) : ""}
     ${showClearX ? cardX(`清除这条大事（不再显示）：${item.title}`, dark, `data-action="news-x" data-id="${item.id}" data-next="cleared"`) : ""}
     ${glows}
     <div class="relative">
       <div class="flex items-center gap-3 ${showX || showClearX ? "pr-11" : ""}">
-        ${vendorBlock(brand, 38)}
-        <div class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        ${vendorBlock(brand, 46)}
+        <div class="news-meta">
           ${!isRead && !isDismissed ? `<span class="h-2 w-2 shrink-0 rounded-full" style="background:${dark ? "#64d2ff" : "var(--sys-blue)"}" aria-label="未读"></span>` : ""}
-          <span class="glass-chip" style="${badge.style}">${badge.text}</span>
+          <span class="glass-chip shrink-0" style="${badge.style}">${badge.text}</span>
           ${item.favorite ? favBadge() : ""}
-          ${item.vendor_label ? `<span class="font-medium" style="color:${subColor}">${esc(newsVendorLabel(item))}</span>` : ""}
-          <span class="tnum" style="color:${subColor}">${esc(item.event_date)}</span>
+          ${item.vendor_label ? `<span class="news-vendor" style="color:${subColor}">${esc(newsVendorLabel(item))}</span>` : ""}
+          <span class="tnum shrink-0" style="color:${subColor}">${esc(item.event_date)}</span>
           ${isRead ? `<span class="glass-chip" style="${stateChipStyle}">已读</span>` : ""}
           ${isDismissed ? `<span class="glass-chip" style="${stateChipStyle}">已忽略</span>` : ""}
           ${item.has_update ? `<span class="glass-chip" style="color:#b64400;background:rgba(255,149,0,0.16)">有更新</span>` : ""}
         </div>
       </div>
-      <h3 class="card-title mt-3" style="color:${dark ? "#ffffff" : "var(--text)"}">${esc(item.title)}</h3>
-      <p class="news-summary body-text mt-1.5" style="color:${dark ? "rgba(255,255,255,0.82)" : "var(--text)"};opacity:${dark ? 1 : 0.9}">${esc(item.summary)}</p>
-      <div class="news-actions mt-3.5">
-        ${item.source_url ? `<a class="inline-flex min-h-9 items-center text-xs font-medium" style="color:${dark ? esc(theme.accent) : "var(--link)"}" href="${esc(item.source_url)}" target="_blank" rel="noreferrer">来源：${esc(item.source_name || "原文")} →</a>` : ""}
-        ${isRead || isDismissed ? `<button type="button" class="${hcClass(theme)}" data-action="news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>` : ""}
-        <button type="button" class="${hcClass(theme)}" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">${ICO_ASK}问 AI</button>
-        ${!isRead && !isDismissed ? `<button type="button" class="${hcClass(theme)} btn-read-thumb ml-auto" data-action="news-state" data-id="${item.id}" data-next="read" aria-label="标记已读：${esc(item.title)}">${ICO_CHECK}已读</button>` : ""}
+      <h3 class="news-title" style="color:${dark ? "#ffffff" : "var(--text)"}">${esc(item.title)}</h3>
+      <p class="news-summary" style="color:${dark ? "rgba(255,255,255,0.85)" : "var(--text)"};opacity:${dark ? 1 : 0.92}">${esc(item.summary)}</p>
+      <div class="news-actions">
+        ${item.source_url ? `<a class="news-source" style="color:${dark ? "rgba(255,255,255,0.85)" : "var(--link)"}" href="${esc(item.source_url)}" target="_blank" rel="noreferrer">来源：${esc(item.source_name || "原文")}${/\d{4}/.test(item.source_name || "") ? "" : ` (${esc(item.event_date)})`} →</a>` : ""}
+        ${isRead || isDismissed ? `<button type="button" class="btn-pill pill-neutral" data-action="news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>` : ""}
+        <button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">问 AI</button>
+        ${!isRead && !isDismissed ? `<button type="button" class="btn-pill pill-neutral pill-read" data-action="news-state" data-id="${item.id}" data-next="read" aria-label="标记已读：${esc(item.title)}">已读</button>` : ""}
       </div>
     </div>
   </article>`;
@@ -1817,30 +1808,22 @@ function resetCardHtml(reset) {
     next != null && cycleMs != null ? Math.min(100, Math.max(0, (1 - (next - now) / cycleMs) * 100)) : null;
   const rightTop =
     next != null
-      ? `<div class="shrink-0 text-right">
-          <p class="reset-count-label text-[11px] tx-faint">下次重置</p>
-          <p class="tnum text-base font-bold" style="color:${near ? "#b64400" : "var(--text)"}">${fmtCountdown(next - now)}</p>
-          <p class="reset-count-date text-[11px] tx-faint">${fmtDateTime(next)}</p>
-          ${near ? `<span class="mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold" style="background:rgba(255,149,0,0.18);color:#b64400">即将重置</span>` : ""}
-        </div>`
+      ? `<p class="reset-countdown tnum shrink-0" style="color:${near ? "#b64400" : "var(--text)"}">${fmtCountdown(next - now)}</p>`
       : `<span class="glass-chip shrink-0" style="color:var(--dim)">${resetNoClockLabel(reset)}</span>`;
-  return `<article class="apple-card reset-card p-5${open ? " is-open" : ""}" data-reset-card="${esc(reset.key)}" style="background:linear-gradient(135deg, ${esc(brand.accent)}40 0%, ${esc(brand.accent)}1f 44%, rgba(255,255,255,0.22) 100%);--vaccA:${esc(brand.accent)}59;--vaccB:${esc(brand.accent)}2e${subscribed ? ";box-shadow:0 0 0 2px var(--accent), 0 10px 30px rgba(0,0,0,0.05)" : ""}">
-    <span class="brand-band" style="background:linear-gradient(90deg, ${esc(brand.accent)}, transparent 78%)" aria-hidden="true"></span>
-    <span aria-hidden="true" style="position:absolute;left:0;top:0;bottom:0;width:4px;background:linear-gradient(180deg, ${esc(brand.accent)}, ${esc(brand.accent)}59);z-index:2"></span>
-    <div class="flex items-start justify-between gap-3">
-      <div class="flex min-w-0 items-center gap-3">
-        ${vendorBlock(brand, 42)}
-        <div class="min-w-0">
-          <p class="caption font-medium">${esc(resetVendorLabel(reset))}</p>
-          <h3 class="card-title mt-0.5 tx-text">${esc(reset.service)}${reset.plan && reset.plan !== reset.service ? `<span class="ml-2 text-sm font-medium tx-dim">${esc(reset.plan)}</span>` : ""}<span class="reset-cycle-chip">${esc(resetCycleLabel(reset))}</span></h3>
+  return `<article class="apple-card reset-card${open ? " is-open" : ""}" data-reset-card="${esc(reset.key)}" style="background:linear-gradient(135deg, ${esc(brand.accent)}40 0%, ${esc(brand.accent)}1f 44%, rgba(255,255,255,0.22) 100%);--vaccA:${esc(brand.accent)}59;--vaccB:${esc(brand.accent)}2e;border:2px solid #1b7bff${subscribed ? ";box-shadow:0 10px 30px rgba(0,0,0,0.05)" : ""}">
+    <div class="flex items-start gap-3">
+      ${vendorBlock(brand, 46)}
+      <div class="min-w-0 flex-1">
+        <div class="flex items-center justify-between gap-2">
+          <p class="caption reset-vendor font-medium">${esc(resetVendorLabel(reset))}</p>
+          ${rightTop}
         </div>
+        <h3 class="reset-service mt-0.5 tx-text">${esc(reset.service)}${reset.plan && reset.plan !== reset.service ? `<span class="ml-2 reset-plan">${esc(reset.plan)}</span>` : ""}</h3>
       </div>
-      ${rightTop}
     </div>
-    ${elapsedPct != null ? `<div class="reset-progress mt-3.5 h-1.5 overflow-hidden rounded-full" style="background:rgba(120,120,128,0.16)" aria-hidden="true"><div class="h-full rounded-full transition-all" style="width:${elapsedPct}%;background:${near ? "linear-gradient(90deg, #ff9f0a, #ff9500)" : `linear-gradient(90deg, ${esc(brand.accent)}99, ${esc(brand.accent)})`}"></div></div>` : ""}
     <div class="reset-preview-row">
       <p class="reset-preview">${open ? "完整规则已展开 · 点此收起" : esc(reset.rule_text)}</p>
-      <button type="button" class="reset-expand-btn" data-action="reset-toggle" data-key="${esc(reset.key)}" aria-expanded="${open}" aria-label="${open ? `收起 ${esc(reset.service)} 的完整规则` : `展开 ${esc(reset.service)} 的完整规则`}"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" style="transform:${open ? "rotate(180deg)" : "none"};transition:transform 0.25s ease"><path d="M5 9.5 L12 16.5 L19 9.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button type="button" class="reset-chevron-btn" data-action="reset-toggle" data-key="${esc(reset.key)}" aria-expanded="${open}" aria-label="${open ? `收起 ${esc(reset.service)} 的完整规则` : `展开 ${esc(reset.service)} 的完整规则`}"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" style="transform:${open ? "rotate(180deg)" : "none"};transition:transform 0.25s ease"><path d="M5 9.5 L12 16.5 L19 9.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     </div>
     <div class="reset-detail">
       <div class="reset-detail-head">
@@ -1876,7 +1859,7 @@ function levelPanelHtml(d) {
     <span aria-hidden="true" style="position:absolute;width:170px;height:170px;right:-50px;top:-90px;border-radius:999px;filter:blur(42px);background:#5e5ce6;opacity:0.45"></span>
     <div class="relative">
       <div class="flex items-baseline justify-between">
-        <h2 class="card-title flex items-center gap-2" style="color:#ffffff">${goldEggSvg(30)}${esc(level.name)}</h2>
+        <h2 class="level-name" style="color:#ffffff">${esc(level.name)}</h2>
         <p class="tnum text-lg font-bold" style="color:#ffffff">${level.pts} 分</p>
       </div>
       <div class="mt-3 h-2.5 overflow-hidden rounded-full" style="background:rgba(255,255,255,0.14)">
@@ -1906,7 +1889,7 @@ function vaultHtml(d) {
     .filter(Boolean)
     .map(
       (v) =>
-        `<label class="glass-row follow-row flex cursor-pointer items-center gap-2.5 rounded-2xl text-sm">${vendorBlock(brandFor(v.key, v.label), 30)}<span class="min-w-0 flex-1 truncate">${esc(v.label)}</span>${iosSwitch(data.follows[v.key] !== false, `关注 ${v.label}`, "follow", v.key)}</label>`
+        `<label class="glass-row follow-row flex cursor-pointer items-center gap-3 rounded-2xl text-[16px]">${checkToggle(data.follows[v.key] !== false, `关注 ${v.label}`, "follow", v.key)}<span class="min-w-0 flex-1 truncate">${esc(v.label)}</span></label>`
     )
     .join("");
   const keywords = data.keywords
@@ -2197,27 +2180,29 @@ function sheetDealHtml(deal) {
       : `<p class="sheet-domain" style="margin-top:0${dk ? ";color:rgba(255,255,255,0.6)" : ""}">来源：${esc(deal.source_name || "暂无链接")}</p>`;
   /* 忽略按钮已删（2026-12-03）：忽略走列表卡 ✕ 与左滑删除，稍后是唯一入口保留。
      按钮按规整网格排布（btn-grid n{数}）：5 个时第一行三等分、第二行收藏/已读两等分 */
+  const pN = "btn-pill pill-neutral";
   const sheetBtns = [];
   if (isRead) {
-    if (!expired) sheetBtns.push(`<button type="button" class="${bHC}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}">${ICO_CHECK}已领取</button>`);
-    sheetBtns.push(`<button type="button" class="${bHC}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="pending" aria-label="恢复为待领取：${esc(deal.title)}">恢复待领取</button>`);
+    if (!expired) sheetBtns.push(`<button type="button" class="${pN} pill-claimed" data-action="sheet-deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}"><span class="pill-check">✓</span>已领取</button>`);
+    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="pending" aria-label="恢复为待领取：${esc(deal.title)}">恢复待领取</button>`);
   } else if (claimed) {
-    sheetBtns.push(`<button type="button" class="${bHC}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="pending" aria-label="撤销已领取：${esc(deal.title)}">撤销已领取</button>`);
+    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="pending" aria-label="撤销已领取：${esc(deal.title)}">撤销已领取</button>`);
   } else if (expired) {
-    sheetBtns.push(`<button type="button" class="${bHC}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="cleared" aria-label="清除这条已过期福利：${esc(deal.title)}">清除这条</button>`);
+    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="cleared" aria-label="清除这条已过期福利：${esc(deal.title)}">清除这条</button>`);
   } else {
-    sheetBtns.push(`<button type="button" class="${bHC}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}">${ICO_CHECK}已领取</button>`);
+    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="dismissed" aria-label="忽略这条福利：${esc(deal.title)}">忽略</button>`);
+    sheetBtns.push(`<button type="button" class="${pN} pill-claimed" data-action="sheet-deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}"><span class="pill-check">✓</span>已领取</button>`);
     sheetBtns.push(deal.state === "snoozed"
-      ? `<button type="button" class="${bHC}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="pending" aria-label="恢复为待领取：${esc(deal.title)}">恢复待领取</button>`
-      : `<button type="button" class="${bHC}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="snoozed" aria-label="稍后提醒：${esc(deal.title)}">${ICO_CLOCK}稍后</button>`);
+      ? `<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="pending" aria-label="恢复为待领取：${esc(deal.title)}">恢复待领取</button>`
+      : `<button type="button" class="${pN} pill-snooze" data-action="sheet-deal-state" data-id="${deal.id}" data-next="snoozed" aria-label="稍后提醒：${esc(deal.title)}">稍后</button>`);
   }
-  sheetBtns.push(`<button type="button" class="${bHC}" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">${ICO_ASK}问 AI</button>`);
-  sheetBtns.push(`<button type="button" class="${bHC} btn-fav-hc${deal.favorite ? " is-on" : ""}" data-action="favorite" data-kind="deal" data-id="${deal.id}" aria-label="${deal.favorite ? "取消收藏" : "收藏"}这条福利：${esc(deal.title)}" aria-pressed="${!!deal.favorite}"><span class="btn-ico btn-ico-star">${starIco(!!deal.favorite)}</span>${deal.favorite ? "已收藏" : "收藏"}</button>`);
+  sheetBtns.push(`<button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析这条福利：${esc(deal.title)}">问 AI</button>`);
+  sheetBtns.push(`<button type="button" class="btn-pill pill-fav${deal.favorite ? " is-on" : ""}" data-action="favorite" data-kind="deal" data-id="${deal.id}" aria-label="${deal.favorite ? "取消收藏" : "收藏"}这条福利：${esc(deal.title)}" aria-pressed="${!!deal.favorite}">☆ ${deal.favorite ? "已收藏" : "收藏"}</button>`);
   if (!isRead && !claimed && !expired) {
-    sheetBtns.push(`<button type="button" class="${bHC} btn-read-thumb" data-action="sheet-deal-state" data-id="${deal.id}" data-next="read" aria-label="标记已读：${esc(deal.title)}">${ICO_CHECK}已读</button>`);
+    sheetBtns.push(`<button type="button" class="${pN} pill-read" data-action="sheet-deal-state" data-id="${deal.id}" data-next="read" aria-label="标记已读：${esc(deal.title)}">已读</button>`);
   }
   const actions = `${primary}
-    <div class="sheet-btn-row btn-grid n${sheetBtns.length}">${sheetBtns.join("")}</div>`;
+    <div class="pill-row sheet-btn-row">${sheetBtns.join("")}</div>`;
   return { body, actions, theme, dk, label: `福利详情：${deal.title}` };
 }
 
@@ -2257,17 +2242,20 @@ function sheetNewsHtml(item) {
     ? `<a class="sheet-primary${dk ? " on-dark" : ""}" href="${esc(item.source_url)}" target="_blank" rel="noreferrer" aria-label="查看原文：${esc(item.title)}">查看原文 →</a><p class="sheet-domain" ${dk ? 'style="color:rgba(255,255,255,0.6)"' : ""}>将打开 ${esc(domainOf(item.source_url))}</p>`
     : `<p class="sheet-domain" style="margin-top:0${dk ? ";color:rgba(255,255,255,0.6)" : ""}">来源：${esc(item.source_name || "暂无链接")}</p>`;
   /* 忽略按钮已删（2026-12-03）：忽略走列表卡 ✕ 与左滑删除 */
+  const pN = "btn-pill pill-neutral";
   const sheetBtns = [];
   if (isRead || isDismissed) {
-    sheetBtns.push(`<button type="button" class="${bHC}" data-action="sheet-news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>`);
+    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>`);
+  } else {
+    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-news-state" data-id="${item.id}" data-next="dismissed" aria-label="忽略这条大事：${esc(item.title)}">忽略</button>`);
   }
-  sheetBtns.push(`<button type="button" class="${bHC}" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">${ICO_ASK}问 AI</button>`);
-  sheetBtns.push(`<button type="button" class="${bHC} btn-fav-hc${item.favorite ? " is-on" : ""}" data-action="favorite" data-kind="news" data-id="${item.id}" aria-label="${item.favorite ? "取消收藏" : "收藏"}这条大事：${esc(item.title)}" aria-pressed="${!!item.favorite}"><span class="btn-ico btn-ico-star">${starIco(!!item.favorite)}</span>${item.favorite ? "已收藏" : "收藏"}</button>`);
+  sheetBtns.push(`<button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">问 AI</button>`);
+  sheetBtns.push(`<button type="button" class="btn-pill pill-fav${item.favorite ? " is-on" : ""}" data-action="favorite" data-kind="news" data-id="${item.id}" aria-label="${item.favorite ? "取消收藏" : "收藏"}这条大事：${esc(item.title)}" aria-pressed="${!!item.favorite}">☆ ${item.favorite ? "已收藏" : "收藏"}</button>`);
   if (!isRead && !isDismissed) {
-    sheetBtns.push(`<button type="button" class="${bHC} btn-read-thumb" data-action="sheet-news-state" data-id="${item.id}" data-next="read" aria-label="标记已读：${esc(item.title)}">${ICO_CHECK}已读</button>`);
+    sheetBtns.push(`<button type="button" class="${pN} pill-read" data-action="sheet-news-state" data-id="${item.id}" data-next="read" aria-label="标记已读：${esc(item.title)}">已读</button>`);
   }
   const actions = `${primary}
-    <div class="sheet-btn-row btn-grid n${sheetBtns.length}">${sheetBtns.join("")}</div>`;
+    <div class="pill-row sheet-btn-row">${sheetBtns.join("")}</div>`;
   return { body, actions, theme, dk, label: `大事详情：${item.title}` };
 }
 
@@ -2412,6 +2400,9 @@ function renderTabContent() {
 }
 
 function postRender(tabChanged) {
+  /* 切页进入今日发现须重播精选光扫（空间版规格）：切页即清已播标记，
+     initCarousel 在雷达页重新触发；离开雷达页同样清标记保证下次进入重播 */
+  if (tabChanged) carousel.sweepPlayed = false;
   updateMiniHeader();
   animateTabPill(tabChanged);
   snapChipPill();
@@ -2862,7 +2853,11 @@ function initCarousel() {
   carouselApply();
   if (!carousel.sweepPlayed && !isReducedMotion()) {
     carousel.sweepPlayed = true;
-    setTimeout(() => viewport.classList.add("do-sweep"), 90);
+    setTimeout(() => {
+      viewport.classList.remove("do-sweep");
+      void viewport.offsetWidth;
+      viewport.classList.add("do-sweep");
+    }, 90);
     setTimeout(() => viewport.classList.remove("do-sweep"), 1850);
   }
   viewport.addEventListener("pointerdown", (e) => {
