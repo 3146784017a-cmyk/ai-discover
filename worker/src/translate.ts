@@ -323,6 +323,35 @@ async function runSync(ai: AiBindingLike, text: string, timeoutMs: number = SYNC
   return null;
 }
 
+/* 兜底通道：MyMemory 免费翻译 API（Workers AI 当日 Neurons 额度耗尽/限流时启用；
+   匿名额度按出口 IP 计，超限返回 WARNING 文本，识别后按失败处理不落库） */
+async function runMyMemory(text: string): Promise<string | null> {
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length > 450) {
+    const cut = Math.max(rest.lastIndexOf(". ", 450), rest.lastIndexOf("。", 450), rest.lastIndexOf(", ", 450));
+    const at = cut > 100 ? cut + 1 : 450;
+    chunks.push(rest.slice(0, at));
+    rest = rest.slice(at);
+  }
+  chunks.push(rest);
+  const parts: string[] = [];
+  for (const chunk of chunks) {
+    try {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en%7Czh-CN`;
+      const resp = await withTimeout(fetch(url), 10_000);
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { responseData?: { translatedText?: string }; quotaFinished?: boolean };
+      const t = data.responseData?.translatedText;
+      if (!t || data.quotaFinished || /MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID/i.test(t)) return null;
+      parts.push(t);
+    } catch {
+      return null;
+    }
+  }
+  return parts.join("");
+}
+
 interface BatchItem {
   idx: number;
   source: string;
@@ -381,12 +410,13 @@ async function translateOne(
   item: BatchItem,
   debug: { source: string; raw: string; reason: string }[],
 ): Promise<string | null> {
-  /* 保护版同步 → 无保护版同步，逐级校验；保护版无输出时隔 600ms 用更长超时重试一次 */
+  /* 保护版（Workers AI 同步 → MyMemory 兜底）→ 无保护版（同序），逐级校验 */
   let protectedOut = await runSync(ai, item.protectedText);
   if (!protectedOut) {
     await sleep(600);
     protectedOut = await runSync(ai, item.protectedText, 12_000);
   }
+  if (!protectedOut) protectedOut = await runMyMemory(item.protectedText);
   let lastReason = "";
   if (protectedOut) {
     const restored = repairNumbers(item.source, polishChinese(restoreTerms(protectedOut, item.terms)));
@@ -397,7 +427,8 @@ async function translateOne(
   } else if (debug.length < 3) {
     debug.push({ source: item.source.slice(0, 80), raw: "", reason: "sync-no-output" });
   }
-  const plainOut = await runSync(ai, item.source);
+  let plainOut = await runSync(ai, item.source);
+  if (!plainOut) plainOut = await runMyMemory(item.source);
   if (plainOut) {
     const polished = repairNumbers(item.source, polishChinese(plainOut));
     const reason = validateTranslation(item.source, polished, item.terms);
@@ -416,7 +447,8 @@ async function translateOne(
         continue;
       }
       const segProt = protectTerms(seg);
-      const segOut = await runSync(ai, segProt.text, 12_000);
+      let segOut = await runSync(ai, segProt.text, 12_000);
+      if (!segOut) segOut = await runMyMemory(segProt.text);
       if (!segOut) {
         segOk = false;
         break;
