@@ -327,13 +327,13 @@ function extractAnchors(html: string, baseUrl: string): Anchor[] {
   return [...byHref.values()].filter((a) => a.text.length >= 10);
 }
 
-async function fetchText(url: string, maxBytes: number = MAX_PAGE_BYTES): Promise<string> {
+async function fetchText(url: string, maxBytes: number = MAX_PAGE_BYTES, ua: string = UA): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(url, {
       headers: {
-        "user-agent": UA,
+        "user-agent": ua,
         accept: "text/html,application/xhtml+xml,application/rss+xml,application/xml;q=0.9,*/*;q=0.8",
         "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
       },
@@ -1417,7 +1417,8 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
         prev.value_label !== d.valueLabel ||
         prev.deadline_ms !== d.deadlineMs);
     const keyOwner = dealByKey.get(key);
-    const nextKey = prev ? (!keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
+    /* 种子行保留 seed: key：改写会让 seedData 在冷启动时误判缺失而重复插入（Copilot 学生卡复活） */
+    const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
     return { d, prev, key, nextKey, changed, oTitle, oDesc, oElig };
   });
   const dealDisplays = (
@@ -1488,7 +1489,8 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       prev != null &&
       ((prev.original_title || prev.title) !== oTitle || (prev.original_summary || prev.summary) !== oSummary);
     const keyOwner = newsByKey.get(key);
-    const nextKey = prev ? (!keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
+    /* 种子行保留 seed: key：改写会让 seedData 在冷启动时误判缺失而重复插入（Copilot 学生卡复活） */
+    const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
     return { n, prev, key, nextKey, changed, oTitle, oSummary };
   });
   const newsDisplays = (
@@ -2061,12 +2063,42 @@ export async function cancelScan(env: Env): Promise<void> {
 /* ---------------- 存量数据修复（清洗规则升级后回刷旧行） ---------------- */
 
 /** 标题疑似半截：较长且末词像残词（≤4 字母）/连字符残尾/介词连词结尾——完整词结尾不误判，避免逐轮侵蚀 */
+const TITLE_ADJ_END = new Set([
+  "public", "initial", "proposed", "everyday", "global", "official", "major", "full", "complete",
+  "final", "total", "general", "special", "main", "primary", "free", "open", "available", "more",
+  "most", "other", "same", "own", "certain", "specific", "particular", "various", "several",
+  "multiple", "single", "entire", "whole", "future", "current", "recent", "previous", "upcoming",
+  "ongoing", "existing", "additional", "further", "extra", "overall", "standard", "typical",
+  "normal", "regular", "common", "simple", "advanced", "modern", "digital", "online", "virtual",
+  "smart", "automated", "personal", "private", "secure", "reliable", "efficient", "effective",
+  "creative", "innovative", "unique", "exclusive", "premium", "professional", "enterprise",
+  "commercial", "technical", "scientific", "financial", "social", "economic", "educational",
+  "cultural", "historical", "natural", "physical", "new", "next", "first", "latest", "best",
+  "top", "key", "leading", "emerging",
+]);
 function looksTruncatedTitle(t: string): boolean {
   if (t.length < 40 || !/[a-z]$/.test(t) || /[。！？.!?…」”）)]$/.test(t)) return false;
   if (/-[a-z]{1,3}$/.test(t)) return true;
   if (/\s(of|the|a|an|to|in|on|for|with|and|or|its|their|our|your|his|her)$/i.test(t)) return true;
-  const last = t.split(/\s+/).pop() ?? "";
+  const last = (t.split(/\s+/).pop() ?? "").toLowerCase();
+  /* 形容词结尾（「initial public」）语法上必然缺名词，判半截 */
+  if (TITLE_ADJ_END.has(last)) return true;
   return last.length <= 4;
+}
+
+/**
+ * 标题名词补全（回源抓取失败时的兜底）：标题以形容词结尾时，
+ * 在摘要/证据文本里找「形容词 + 名词」短语补上缺失名词（如 public → public offering）。
+ */
+function completeTitleFromText(title: string, text: string): string {
+  if (!looksTruncatedTitle(title) || !text) return title;
+  const last = (title.trim().split(/\s+/).pop() ?? "").toLowerCase();
+  if (!TITLE_ADJ_END.has(last)) return title;
+  const m = text.match(new RegExp(`\\b${last}\\s+([a-z]{3,})\\b`, "i"));
+  if (!m) return title;
+  const noun = m[1].toLowerCase();
+  if (TITLE_ADJ_END.has(noun) || /^(and|the|of|to|in|on|for|with|at|by|from|as|is|are|was|were)$/.test(noun)) return title;
+  return `${title.trim()} ${noun}`;
 }
 
 /** 中文展示标题半截判定：以虚词/残缺短语结尾（如「宣布关闭其初始公众」） */
@@ -2075,13 +2107,18 @@ function zhTitleFragment(t: string): boolean {
   if (s.length < 10 || !/[\u3400-\u9fff]/.test(s)) return false;
   if (/[。！？.!?…」”）)]$/.test(s)) return false;
   if (/(初始公众|初始公开|初始|提议的|关闭其|宣布其|推出其|发布其|介绍其|扩大其|完成其|启动其|开始其|进行其|通过其|使用其|利用其|基于其|针对其|围绕其|关于其|对于其|为了其|由于其|因为其)$/.test(s)) return true;
-  return /(其|该|本|这|那|此|之|的|了|将|为|与|和|在|对|从|向|被|把|以|及|或|而|并|且)$/.test(s);
+  /* 「了」是完成体标记（「合并了」是完整标题），不算残缺结尾 */
+  return /(其|该|本|这|那|此|之|的|将|为|与|和|在|对|从|向|被|把|以|及|或|而|并|且)$/.test(s);
 }
 
 /** 半截标题兜底：切掉残词并去掉尾随介词/连词，补省略号标明截断（终验 #11） */
 function trimTitleTail(t: string): string {
   let out = t.replace(/\s+\S+$/, "").trim();
-  out = out.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
+  let prev = "";
+  while (prev !== out) {
+    prev = out;
+    out = out.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re|its|their|your|his|her|this|that|these|those)$/i, "").trim();
+  }
   if (out && !/[。！？.!?…」”）)]$/.test(out)) out = `${out}…`;
   return out;
 }
@@ -2158,18 +2195,18 @@ export async function repairStoredData(
 
   interface DealRowFull {
     id: number; vendor_id: string; title: string; description: string; value_label: string;
-    eligibility: string; source_url: string; evidence: string;
+    eligibility: string; source_url: string; evidence: string; dedupe_key: string;
     original_title: string; original_description: string; original_eligibility: string;
   }
   interface NewsRowFull {
     id: number; vendor_id: string; title: string; summary: string; source_url: string;
-    evidence: string; original_title: string; original_summary: string;
+    evidence: string; dedupe_key: string; original_title: string; original_summary: string;
   }
   const { results: dealRows } = await env.DB.prepare(
-    "SELECT id, vendor_id, title, description, value_label, eligibility, source_url, evidence, original_title, original_description, original_eligibility FROM deals ORDER BY id",
+    "SELECT id, vendor_id, title, description, value_label, eligibility, source_url, evidence, dedupe_key, original_title, original_description, original_eligibility FROM deals ORDER BY id",
   ).all<DealRowFull>();
   const { results: newsRows } = await env.DB.prepare(
-    "SELECT id, vendor_id, title, summary, source_url, evidence, original_title, original_summary FROM news_items ORDER BY id",
+    "SELECT id, vendor_id, title, summary, source_url, evidence, dedupe_key, original_title, original_summary FROM news_items ORDER BY id",
   ).all<NewsRowFull>();
 
   /* 当前状态（展示 + 原文）：清洗与翻译回填都在这份状态上推进，最后统一落库 */
@@ -2263,7 +2300,17 @@ export async function repairStoredData(
       const html = await fetchText(url);
       return { title: extractPageTitle(html), segs: segments(htmlToText(html)) };
     } catch {
-      return { title: null, segs: [] };
+      /* 首抓失败换 Safari UA 重试一次（部分站点按 UA 指纹拦截） */
+      try {
+        const html = await fetchText(
+          url,
+          MAX_PAGE_BYTES,
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+        );
+        return { title: extractPageTitle(html), segs: segments(htmlToText(html)) };
+      } catch {
+        return { title: null, segs: [] };
+      }
     }
   };
 
@@ -2291,6 +2338,7 @@ export async function repairStoredData(
       title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
       description = pickSummary(title, [st.oDesc, ...d.segs]) || description;
       valueLabel = valueLabel || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${d.segs.join(" ")}`);
+      title = completeTitleFromText(title, `${st.oDesc} ${r.evidence ?? ""} ${d.segs.join(" ")}`);
     }
     if (valueLabelMalformed(valueLabel)) valueLabel = "";
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
@@ -2308,6 +2356,7 @@ export async function repairStoredData(
       const d = await fetchDetail(r.source_url);
       title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
       summary = pickSummary(title, [st.oSummary, ...d.segs]) || summary;
+      title = completeTitleFromText(title, `${st.oSummary} ${r.evidence ?? ""} ${d.segs.join(" ")}`);
     }
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
     if (isBoilerplate(summary) || looksLikeNav(summary)) summary = "";
@@ -2342,7 +2391,7 @@ export async function repairStoredData(
       await env.DB.prepare(
         "UPDATE deals SET title=?, description=?, eligibility=?, original_title=?, original_description=?, original_eligibility=?, value_label=?, dedupe_key=?, updated_at=? WHERE id=?",
       )
-        .bind(dTitle, dDesc, dElig, pd.oTitle, pd.oDesc, pd.oElig, pd.valueLabel, dedupeKey(pd.r.vendor_id, pd.oTitle), now, pd.r.id)
+        .bind(dTitle, dDesc, dElig, pd.oTitle, pd.oDesc, pd.oElig, pd.valueLabel, pd.r.dedupe_key?.startsWith("seed:") ? pd.r.dedupe_key : dedupeKey(pd.r.vendor_id, pd.oTitle), now, pd.r.id)
         .run()
         .catch(async () => {
           await env.DB.prepare(
@@ -2362,7 +2411,7 @@ export async function repairStoredData(
       await env.DB.prepare(
         "UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=?, dedupe_key=?, updated_at=? WHERE id=?",
       )
-        .bind(dTitle, dSummary, pn.oTitle, pn.oSummary, dedupeKey(pn.r.vendor_id, pn.oTitle), now, pn.r.id)
+        .bind(dTitle, dSummary, pn.oTitle, pn.oSummary, pn.r.dedupe_key?.startsWith("seed:") ? pn.r.dedupe_key : dedupeKey(pn.r.vendor_id, pn.oTitle), now, pn.r.id)
         .run()
         .catch(async () => {
           await env.DB.prepare(
