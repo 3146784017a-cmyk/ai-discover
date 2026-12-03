@@ -154,7 +154,7 @@ function cleanText(s: string): string {
   );
 }
 
-/** 词边界截断：不留半词；正文截断加省略号，标题截断不加 */
+/** 词边界截断：不留半词；截断一律加省略号（标题亦然，终验 #11） */
 function truncateWords(s: string, max: number, ellipsis = true): string {
   const t = s.trim();
   if (t.length <= max) return t;
@@ -259,6 +259,10 @@ const BYLINE_RE =
 
 function isBoilerplate(s: string): boolean {
   if (BOILERPLATE_RE.test(s)) return true;
+  /* 来源尾注句与日期/署名残片句（终验 #16）：整句即残留，不进摘要 */
+  if (/(该帖子最初出现在|这篇文章最初发表于|本文最初发表于|this post originally appeared|originally (published|appeared|posted) (on|at))/i.test(s)) return true;
+  if (/^\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s*[….]*$/.test(s.trim())) return true;
+  if (/^\d{1,2}\s*月\s*\d{1,2},?\s*\d{4}\s*由/.test(s.trim())) return true;
   if (BYLINE_RE.test(s.trim())) return true;
   if (looksLikeNav(s)) return true;
   if (s.length <= 90 && /\b(january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}, \d{4}\s+by\s+/i.test(s)) return true;
@@ -388,11 +392,12 @@ function pickEvidence(segs: string[], kw: RegExp): string | null {
 function extractValueLabel(t: string): string {
   const pctOff = t.match(/(\d+(?:\.\d+)?)\s*%\s*(off|discount)/i) ?? t.match(/(\d+(?:\.\d+)?)\s*%\s*折扣/);
   if (pctOff) return `${pctOff[1]}% 折扣`;
+  /* 数值必须以数字开头：[\d,]+ 会把孤立逗号当数值（曾产出「, token」残缺徽章，终验 #10） */
   const patterns = [
-    /\$\s?[\d,]+(?:\.\d+)?\s*(?:credits?|USD|美元)?/i,
-    /最高\s*[\d,]+(?:\.\d+)?\s*(?:万|亿)?\s*(?:元|美元|tokens?|额度)?/,
-    /[\d,]+(?:\.\d+)?\s*(?:万|亿)\s*(?:tokens?|积分|元|美元)/i,
-    /[\d,]+(?:\.\d+)?\s*(?:tokens?|积分)/i,
+    /\$\s?\d[\d,]*(?:\.\d+)?\s*(?:credits?|USD|美元)?/i,
+    /最高\s*\d[\d,]*(?:\.\d+)?\s*(?:万|亿)?\s*(?:元|美元|tokens?|额度)?/,
+    /\d[\d,]*(?:\.\d+)?\s*(?:万|亿)\s*(?:tokens?|积分|元|美元)/i,
+    /\d[\d,]*(?:\.\d+)?\s*(?:tokens?|积分)/i,
     /首月\s*[\d.]+\s*元/,
     /低至\s*[\d.]+\s*折/,
     /[\d.]+\s*折/,
@@ -409,6 +414,16 @@ function extractValueLabel(t: string): string {
     }
   }
   return "";
+}
+
+/** 价值标签残缺判定：前导逗号、或带 token/积分/元/美元字样却无数值（如「, token」） */
+function valueLabelMalformed(v: string): boolean {
+  const t = (v ?? "").trim();
+  if (!t) return false;
+  if (/^[,，、]/.test(t)) return true;
+  if (/(tokens?|积分|元|美元|credits?)/i.test(t) && !/\d/.test(t) && !/(免费|赠送|额度|试用|层|用量|包含)/.test(t)) return true;
+  if (/^[\d,]+$/.test(t)) return true;
+  return false;
 }
 
 /** 福利类型（与空间版 KIND_LABEL 对齐）：student / free_credit / trial / discount / event */
@@ -574,6 +589,7 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
   t = t.replace(/^(20\d{2}-\d{2}-\d{2})\s+/, "");
   t = t.replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*/, "");
   t = t.replace(/\s*(了解更多|查看详情|read more)\s*>?\s*$/i, "").trim();
+  let titleCut = false;
   if (t.length > 70) {
     const cut = t.slice(25).search(/\s(Our|We|We're|We’re|Today|This|The|Introducing the)\s/);
     if (cut > 0 && 25 + cut <= 90) t = t.slice(0, 25 + cut);
@@ -581,8 +597,12 @@ function cleanTitle(raw: string): { title: string; publishedAt: string | null } 
       const sp = t.lastIndexOf(" ", 70);
       t = t.slice(0, sp > 30 ? sp : 70);
     }
+    titleCut = true;
   }
   t = t.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
+  /* 截断过的标题补省略号（终验 #11）：CSS line-clamp 只在溢出时加省略号，
+     存量半截标题能完整显示时不会自带省略号，必须在数据层标明截断 */
+  if (titleCut && t && !/[。！？.!?…」”）)]$/.test(t)) t = `${t}…`;
   return { title: stripTitleSuffix(dedupeTitleSelf(t.trim())), publishedAt };
 }
 
@@ -598,7 +618,7 @@ function extractPageTitle(html: string): string | null {
   }
   if (!t || t.length < 9) return null;
   t = stripTitleSuffix(t.replace(/\s*[|]\s*[^|]{2,40}$/, "").trim());
-  return t.length >= 9 ? truncateWords(dedupeTitleSelf(t), 120, false) : null;
+  return t.length >= 9 ? truncateWords(dedupeTitleSelf(t), 120) : null;
 }
 
 function extractPublishedMeta(html: string): string | null {
@@ -706,10 +726,59 @@ function completeTitleFromSegs(title: string, segs: string[]): string {
     const at = nseg.indexOf(prefix);
     if (at < 0) continue;
     const sentence = seg.split(/(?<=[。！？])|(?<=[.!?])\s+(?=[A-Z\u4e00-\u9fff])/)[0].trim();
-    const cand = stripTitleSuffix(truncateWords(dedupeTitleSelf(cleanText(sentence)), 120, false));
+    const cand = stripTitleSuffix(truncateWords(dedupeTitleSelf(cleanText(sentence)), 120));
     if (cand.length > core.length && norm(cand).includes(prefix.slice(0, 20))) return cand;
   }
   return title;
+}
+
+/**
+ * 摘要尾部残留剥离（终验 #16 新类型）：
+ * - 来源尾注句（「该帖子最初出现在 GitHub 博客上。」「Originally published on…」）
+ * - 尾部日期/署名残片（「。。2026 年 12 月 2 日…」「。。12 月 2, 2026 由 Mistral…」）
+ * 只动尾部与尾注句本身，不碰正文中的日期叙述（如「从 2026 年 12 月 2 日起」）。
+ */
+function stripSummaryTail(s: string): string {
+  let out = s;
+  out = out
+    .replace(/(该帖子最初出现在|这篇文章最初发表于|本文最初发表于|该文章最初发表于)[^。]*。?/g, "")
+    .replace(/This post originally appeared[^.]*\.?/gi, "")
+    .replace(/Originally (published|appeared|posted) (on|at)[^.]*\.?/gi, "");
+  let prev = "";
+  while (prev !== out) {
+    prev = out;
+    out = out
+      .replace(/[。．.]+\s*\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s*[….]*$/, "。")
+      .replace(/[。．.]+\s*\d{1,2}\s*月\s*\d{1,2},?\s*\d{4}\s*由[^。]*$/, "。")
+      .replace(/[。．.]+\s*[A-Z][a-z]+\s+\d{1,2},\s*\d{4}\s+by\s+\w+[^。]*$/i, "。")
+      .replace(/。{2,}\s*\d{4}\s*年[^。]*…?/, "。")
+      .replace(/。{2,}/g, "。")
+      .replace(/([。！？.!?])…$/, "$1")
+      .trim();
+  }
+  return out;
+}
+
+/**
+ * 中文展示文本抛光（终验 #16 机翻残留）：站点残片与已知误译词统一修正。
+ * 应用于全部展示字段（标题/摘要/描述/条件），新扫描与存量修复同一口径。
+ */
+function polishZhText(s: string): string {
+  if (!s) return s;
+  let out = s
+    .replace(/GitHubZ/g, "GitHub")
+    .replace(/背景窗口/g, "上下文窗口")
+    .replace(/车型/g, "模型")
+    .replace(/代理编码/g, "智能体编码")
+    .replace(/代理模型/g, "智能体模型")
+    .replace(/的点点/g, "的 Dots")
+    .replace(/他的点(?=[如何发现分享在会就也都])/g, "他的 Dots")
+    .replace(/和点(?=[。．，,）)])/g, "和 Dots")
+    .replace(/一个巢/g, "Leave a Nest")
+    .replace(/([A-Za-z]),([A-Z])/g, "$1, $2");
+  out = stripSummaryTail(out);
+  out = out.replace(/[，、；：,;:]+(?=…?$)/, "").trim();
+  return out;
 }
 
 /** 摘要收尾：去日期前缀、去尾部标点簇；非句末结尾的长摘要补省略号（不半词裸结尾） */
@@ -718,6 +787,7 @@ function finishSummary(s: string, max: number): string {
     s.replace(/^\d{4}年\d{1,2}月\d{1,2}日\s*/, "").replace(/^[A-Z][a-z]+ \d{1,2}, \d{4}\s*[·\-—:：]?\s*/, ""),
     max,
   );
+  out = stripSummaryTail(out);
   out = out.replace(/[，、；：,;:]+(?=…?$)/, "").replace(/([。！？.!?])…$/, "$1");
   if (out.length >= 40 && !/[。！？.!?…」”）)]$/.test(out)) out = `${out.replace(/[\s,，、:：;；\-—]+$/, "")}…`;
   return out;
@@ -769,7 +839,7 @@ function parseRss(xml: string): RawItem[] {
     const pub = tagText(b, "pubDate") || tagText(b, "dc:date");
     const pubTs = pub ? Date.parse(pub) : NaN;
     items.push({
-      title: stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 120, false)),
+      title: stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 120)),
       link,
       desc: truncateWords(tagText(b, "description") || tagText(b, "content:encoded"), 600),
       publishedAt: Number.isNaN(pubTs) ? null : new Date(pubTs).toISOString(),
@@ -785,7 +855,7 @@ function parseRss(xml: string): RawItem[] {
       const pub = tagText(b, "published") || tagText(b, "updated");
       const pubTs = pub ? Date.parse(pub) : NaN;
       items.push({
-        title: stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 120, false)),
+        title: stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 120)),
         link: linkM[1],
         desc: truncateWords(tagText(b, "summary"), 600),
         publishedAt: Number.isNaN(pubTs) ? null : new Date(pubTs).toISOString(),
@@ -849,7 +919,7 @@ function extractChangelog(text: string, pageUrl: string): RawItem[] {
       const sp = title.lastIndexOf(" ", 70);
       title = title.slice(0, sp > 30 ? sp : 70);
     }
-    title = stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 100, false));
+    title = stripTitleSuffix(truncateWords(dedupeTitleSelf(title), 100));
     if (!/^[A-Za-z\u4e00-\u9fff]/.test(title)) continue;
     items.push({
       title,
@@ -903,7 +973,7 @@ function extractPromoDeals(text: string, pageUrl: string, vendor: VendorDef): De
     if (ci < 0) ci = 0;
     let title = clauses[ci] ?? seg.slice(0, 40);
     if (title.length < 10 && ci > 0) title = `${clauses[ci - 1]}，${title}`;
-    if (title.length > 44) title = truncateWords(title, 44, false);
+    if (title.length > 44) title = truncateWords(title, 44);
     title = dedupeTitleSelf(title);
     if (!/[a-zA-Z\u4e00-\u9fff]/.test(title) || /^\d/.test(title)) continue;
     if (deals.some((d) => titleSimilarity(d.title, title) >= 0.65)) continue;
@@ -1253,6 +1323,8 @@ async function resolveDisplayFields(
       }
     });
   }
+  /* 展示值统一抛光：机翻残留词/来源尾注/日期残片在出口处清掉，新旧行同一口径 */
+  for (let i = 0; i < displays.length; i++) displays[i] = polishZhText(displays[i]);
   return { displays, translated, failed, debug, method };
 }
 
@@ -1534,14 +1606,21 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     const deletedIds = new Set<number>();
     for (const group of groups.values()) {
       if (group.length <= 1) continue;
+      /* 原文标题完整一致（规范化后 ≥12 字符）即同一事件：多方同发同一声明
+         （如后量子加密联合声明 Anthropic/OpenAI 各发一版）只留一张卡，不受厂商/域名限制 */
+      const nt0 = normTitle(stripTitleSuffix(titleCore(group[0].original_title || group[0].title)));
       const clusters: Row[][] = [];
-      for (const r of group) {
-        const host = hostOfUrl(r.source_url);
-        const hit = clusters.find((c) =>
-          c.some((x) => x.vendor_id === r.vendor_id || (host !== "" && hostOfUrl(x.source_url) === host)),
-        );
-        if (hit) hit.push(r);
-        else clusters.push([r]);
+      if (nt0.length >= 12) {
+        clusters.push([...group]);
+      } else {
+        for (const r of group) {
+          const host = hostOfUrl(r.source_url);
+          const hit = clusters.find((c) =>
+            c.some((x) => x.vendor_id === r.vendor_id || (host !== "" && hostOfUrl(x.source_url) === host)),
+          );
+          if (hit) hit.push(r);
+          else clusters.push([r]);
+        }
       }
       for (const cluster of clusters) {
         if (cluster.length <= 1) continue;
@@ -1595,6 +1674,53 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     };
     for (const r of survivors) parent.set(r.id, r.id);
     const byId = new Map(survivors.map((r) => [r.id, r]));
+    const union = (x: number, y: number): void => {
+      const rx = find(x);
+      const ry = find(y);
+      if (rx !== ry) parent.set(rx, ry);
+    };
+    /* 同事件聚类（终验 #14：Anthropic IPO 定价/路演/关闭三稿同属一事件）：
+       同厂商 + 共享 ≥2 个厂商内低频特征词（含 ≥1 个长词）+ 标题词集 Jaccard ≥0.18，
+       且版本号词集不冲突、专名大写词集互不冲突（防 Opus/Haiku、K2.5/K3 误并），21 天窗口 */
+    const tokenDf = new Map<string, Map<string, number>>();
+    for (const r of survivors) {
+      const v = r.vendor_id ?? "";
+      if (!tokenDf.has(v)) tokenDf.set(v, new Map());
+      const m = tokenDf.get(v)!;
+      latinTokens(r.original_title || r.title).forEach((w) => m.set(w, (m.get(w) ?? 0) + 1));
+    }
+    const versionTokens = (t: string): Set<string> =>
+      new Set((t.toLowerCase().match(/\d+\.\d+|k\d+(?:\.\d+)?|m\d+(?:\.\d+)?/g) ?? []));
+    const CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class"]);
+    const capTokens = (t: string): Set<string> =>
+      new Set((t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !CAP_STOP.has(w)));
+    const sameEvent = (a: Row, b: Row): boolean => {
+      const ta = latinTokens(a.original_title || a.title);
+      const tb = latinTokens(b.original_title || b.title);
+      if (jaccard(ta, tb) < 0.18) return false;
+      const df = tokenDf.get(a.vendor_id ?? "") ?? new Map<string, number>();
+      const sharedRare = [...ta].filter((w) => tb.has(w) && (df.get(w) ?? 0) <= 4);
+      if (sharedRare.length < 2 || !sharedRare.some((w) => w.length >= 5)) return false;
+      const va = versionTokens(a.original_title || a.title);
+      const vb = versionTokens(b.original_title || b.title);
+      if (va.size && vb.size && ([...va].some((x) => !vb.has(x)) || [...vb].some((x) => !va.has(x)))) return false;
+      const ca = capTokens(a.original_title || a.title);
+      const cb = capTokens(b.original_title || b.title);
+      const capConflict = [...ca].some((x) => !cb.has(x)) && [...cb].some((x) => !ca.has(x));
+      if (capConflict) return false;
+      return true;
+    };
+    const slugOfUrl = (u: string): string => {
+      try {
+        return new URL(u).pathname
+          .toLowerCase()
+          .split("/")
+          .filter((seg) => seg && !["zh", "en", "zh-cn", "en-us", "cn"].includes(seg))
+          .join("/");
+      } catch {
+        return "";
+      }
+    };
     for (let i = 0; i < survivors.length; i++) {
       for (let j = i + 1; j < survivors.length; j++) {
         const a = survivors[i];
@@ -1602,25 +1728,22 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         if (!a.vendor_id || a.vendor_id !== b.vendor_id) continue;
         const hostA = hostOfUrl(a.source_url);
         if (!hostA || hostA !== hostOfUrl(b.source_url)) continue;
-        if (Math.abs(dateOf(a) - dateOf(b)) > windowMs) continue;
         /* 强信号优先：去语言前缀后 URL slug 完全一致（如 /blog/perception-bench ↔
-           /en/blog/perception-bench）即同一篇双语版，直接合并，不再要求标题含数字特征词 */
-        const slugOfEarly = (u: string): string => {
-          try {
-            return new URL(u).pathname
-              .toLowerCase()
-              .split("/")
-              .filter((seg) => seg && !["zh", "en", "zh-cn", "en-us", "cn"].includes(seg))
-              .join("/");
-          } catch {
-            return "";
-          }
-        };
-        const slugEarly = slugOfEarly(a.source_url);
-        if (slugEarly.length >= 8 && slugEarly === slugOfEarly(b.source_url)) {
-          const ra0 = find(a.id);
-          const rb0 = find(b.id);
-          if (ra0 !== rb0) parent.set(ra0, rb0);
+           /en/blog/perception-bench）即同一篇双语版，直接合并，不受日期窗口限制
+           （终验 #14：Salesforce 中英对因 3 天窗口被挡） */
+        const slugEarly = slugOfUrl(a.source_url);
+        if (slugEarly.length >= 8 && slugEarly === slugOfUrl(b.source_url)) {
+          union(a.id, b.id);
+          continue;
+        }
+        const dateDiff = Math.abs(dateOf(a) - dateOf(b));
+        if (dateDiff > 21 * 24 * 3600 * 1000) continue;
+        if (dateDiff > windowMs) {
+          if (sameEvent(a, b)) union(a.id, b.id);
+          continue;
+        }
+        if (sameEvent(a, b)) {
+          union(a.id, b.id);
           continue;
         }
         const ta = latinTokens(a.original_title || a.title);
@@ -1666,7 +1789,8 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       if (cluster.length <= 1) continue;
       const best = [...cluster].sort(
         (a, b) =>
-          Number(hanCount(b.original_title || b.title) >= 2) - Number(hanCount(a.original_title || a.title) >= 2) ||
+          /* 保留行优先已译中文的展示标题（避免合并后整卡回英文再重译） */
+          Number(hanCount(b.title) >= 2) - Number(hanCount(a.title) >= 2) ||
           ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
           a.discovered_at - b.discovered_at ||
           a.id - b.id,
@@ -1682,6 +1806,27 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
   };
   await mergeTable("deals", "deal", "description", "original_description");
   await mergeTable("news_items", "news", "summary", "original_summary");
+
+  /* 重置规则精确重复守卫（终验 #4）：同厂商+服务+计划+周期只留规则文案最全的一行；
+     同名不同周期/计划的行保留，靠前端周期徽章区分 */
+  interface ResetRow { key: string; vendor_id: string; service: string; plan: string; cycle: string; rule_text: string }
+  const { results: resetRows } = await env.DB.prepare(
+    "SELECT key, vendor_id, service, plan, cycle, rule_text FROM reset_rules",
+  ).all<ResetRow>();
+  const resetGroups = new Map<string, ResetRow[]>();
+  for (const r of resetRows) {
+    const gk = `${r.vendor_id}|${r.service.trim()}|${(r.plan ?? "").trim()}|${r.cycle}`;
+    resetGroups.set(gk, [...(resetGroups.get(gk) ?? []), r]);
+  }
+  const resetStmts: D1PreparedStatement[] = [];
+  for (const g of resetGroups.values()) {
+    if (g.length <= 1) continue;
+    const best = [...g].sort((a, b) => (b.rule_text?.length ?? 0) - (a.rule_text?.length ?? 0) || a.key.localeCompare(b.key))[0];
+    for (const r of g) {
+      if (r.key !== best.key) resetStmts.push(env.DB.prepare("DELETE FROM reset_rules WHERE key=?").bind(r.key));
+    }
+  }
+  if (resetStmts.length) await env.DB.batch(resetStmts);
 }
 
 /**
@@ -1917,10 +2062,11 @@ function looksTruncatedTitle(t: string): boolean {
   return last.length <= 4;
 }
 
-/** 半截标题兜底：切掉残词并去掉尾随介词/连词，绝不留半词结尾 */
+/** 半截标题兜底：切掉残词并去掉尾随介词/连词，补省略号标明截断（终验 #11） */
 function trimTitleTail(t: string): string {
   let out = t.replace(/\s+\S+$/, "").trim();
   out = out.replace(/[\s,，、]+(at|the|a|an|of|to|in|on|for|with|and|or|most|more|our|we|we're|we’re)$/i, "").trim();
+  if (out && !/[。！？.!?…」”）)]$/.test(out)) out = `${out}…`;
   return out;
 }
 
@@ -1938,6 +2084,8 @@ function rowNeedsRepair(title: string, summary: string, valueLabel: string | nul
   if (summary && /[，、；：,;:]$/.test(summary.trim())) return true;
   if (summary && summary.trim().length < 25) return true;
   if (summary && looksLikeNav(summary)) return true;
+  if (valueLabel != null && valueLabelMalformed(valueLabel)) return true;
+  if (summary && stripSummaryTail(summary) !== summary.trim()) return true;
   return false;
 }
 
@@ -1977,6 +2125,20 @@ export async function repairStoredData(
   }
   /* 先合并重复行（含跨语言近重复），后续清洗/翻译只处理保留行 */
   await mergeDuplicateRows(env);
+
+  /* follows 一次性对齐（终验 #24）：旧默认关 8 家厂商使重置日历只显示 20/38 条；
+     与空间版全开状态对齐一次（meta 标记防重复覆盖用户后续手动开关） */
+  if ((await getMeta(env, "follows_aligned_v2")) !== "1") {
+    const allOn: Record<string, boolean> = {};
+    for (const v of VENDORS) allOn[v.id] = true;
+    await env.DB.prepare(
+      "INSERT INTO settings (key, value) VALUES ('follows', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+    )
+      .bind(JSON.stringify(allOn))
+      .run();
+    await setMeta(env, "follows_aligned_v2", "1");
+    fixed.push("follows-aligned-all-on");
+  }
 
   interface DealRowFull {
     id: number; vendor_id: string; title: string; description: string; value_label: string;
@@ -2104,13 +2266,17 @@ export async function repairStoredData(
     const st = dealState.get(r.id)!;
     let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(st.oTitle))));
     let description = pickSummary(title, [st.oDesc, r.evidence ?? ""]);
-    let valueLabel = st.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${st.oElig}`);
+    /* 残缺徽章（如「, token」）不保留：按修正后的提取规则重算，重算仍残缺则清空（不显示徽章） */
+    let valueLabel = valueLabelMalformed(st.value_label)
+      ? extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${st.oElig}`)
+      : st.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${st.oElig}`);
     if ((looksTruncatedTitle(title) || !description || !valueLabel || (title.length >= 35 && /[a-z]$/.test(title))) && r.source_url) {
       const d = await fetchDetail(r.source_url);
       title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
       description = pickSummary(title, [st.oDesc, ...d.segs]) || description;
       valueLabel = valueLabel || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${d.segs.join(" ")}`);
     }
+    if (valueLabelMalformed(valueLabel)) valueLabel = "";
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
     if (isBoilerplate(description) || looksLikeNav(description)) description = "";
     preparedDeals.push({ r, oTitle: sanitizeText(title), oDesc: sanitizeText(description), oElig: st.oElig, valueLabel });
@@ -2227,7 +2393,7 @@ export async function repairStoredData(
     const touchedDeals = new Set<number>();
     const touchedNews = new Set<number>();
     capped.forEach((j, k) => {
-      const t = out.texts[k];
+      const t = out.texts[k] != null ? polishZhText(out.texts[k]!) : null;
       if (t != null) {
         translated++;
         tDone.add(j.key);
@@ -2275,6 +2441,11 @@ export async function repairStoredData(
     ["Voxtral Transcribe 3", "Voxtral Transcribe 3：技术内幕"],
   ];
   let t2sFixed = 0;
+  /* 原文被截断（带省略号）时，中文展示标题同步补省略号，不裸结尾（终验 #11） */
+  const titleEllipsis = (display: string, original: string): string =>
+    original.trim().endsWith("…") && display.trim() && !/[。！？.!?…」”）)]$/.test(display.trim())
+      ? `${display.trim()}…`
+      : display;
   for (const st of dealState.values()) {
     let dirty = false;
     for (const [orig, polished] of TITLE_POLISH) {
@@ -2283,6 +2454,18 @@ export async function repairStoredData(
     if (hasTraditional(st.title)) { st.title = toSimplified(st.title); dirty = true; }
     if (hasTraditional(st.description)) { st.description = toSimplified(st.description); dirty = true; }
     if (hasTraditional(st.eligibility)) { st.eligibility = toSimplified(st.eligibility); dirty = true; }
+    const pTitle = titleEllipsis(polishZhText(st.title), st.oTitle);
+    const pDesc = polishZhText(st.description);
+    const pElig = polishZhText(st.eligibility);
+    if (pTitle !== st.title) { st.title = pTitle; dirty = true; }
+    if (pDesc !== st.description) { st.description = pDesc; dirty = true; }
+    if (pElig !== st.eligibility) { st.eligibility = pElig; dirty = true; }
+    if (valueLabelMalformed(st.value_label)) {
+      st.value_label = extractValueLabel(`${st.oTitle} ${st.oDesc} ${st.oElig}`);
+      if (valueLabelMalformed(st.value_label)) st.value_label = "";
+      dirty = true;
+      await env.DB.prepare("UPDATE deals SET value_label = ? WHERE id = ?").bind(st.value_label, st.id).run();
+    }
     if (dirty) {
       t2sFixed++;
       await env.DB.prepare("UPDATE deals SET title = ?, description = ?, eligibility = ? WHERE id = ?")
@@ -2296,6 +2479,10 @@ export async function repairStoredData(
     }
     if (hasTraditional(st.title)) { st.title = toSimplified(st.title); dirty = true; }
     if (hasTraditional(st.summary)) { st.summary = toSimplified(st.summary); dirty = true; }
+    const pTitle = titleEllipsis(polishZhText(st.title), st.oTitle);
+    const pSummary = polishZhText(st.summary);
+    if (pTitle !== st.title) { st.title = pTitle; dirty = true; }
+    if (pSummary !== st.summary) { st.summary = pSummary; dirty = true; }
     if (dirty) {
       t2sFixed++;
       await env.DB.prepare("UPDATE news_items SET title = ?, summary = ? WHERE id = ?")

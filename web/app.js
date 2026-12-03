@@ -419,7 +419,8 @@ const SPACE_VENDOR_ORDER = ["openai", "google", "anthropic", "xai", "microsoft",
 
 const SWIPE_OPEN_EVENT = "ai-discover-swipe-open";
 const SWIPE_ACTION_W = 92;
-const SWIPE_OPEN_THRESHOLD = 40;
+/* 吸附阈值 ≈ 吸附宽 40%（终验 #21/22：慢速短距滑动易回弹）；松手判定叠加速度投影，见 initSwipe */
+const SWIPE_OPEN_THRESHOLD = 36;
 
 const state = {
   data: null,
@@ -779,15 +780,18 @@ function derived() {
   /* 厂商过滤（延迟值驱动列表） */
   const f = state.deferredVendor;
   d.fPending = f ? d.pendingDeals.filter((x) => x.vendor === f) : d.pendingDeals;
-  d.featuredDeals = d.fPending.filter((x) => x.featured).sort((a, b) => b.featured_score - a.featured_score);
+  /* 精选最多 5 张（与空间版一致）：超出精选进待领取列表，保证折叠计数与展开栏口径一致（终验 #18） */
+  d.featuredDeals = d.fPending
+    .filter((x) => x.featured)
+    .sort((a, b) => b.featured_score - a.featured_score)
+    .slice(0, 5);
   d.listDeals = d.fPending.filter((x) => !d.featuredDeals.some((fd) => fd.id === x.id));
   d.fExpired = f ? d.expiredDeals.filter((x) => x.vendor === f) : d.expiredDeals;
   const newsMatch = (n) => !f || brandKeyForLabel(n.vendor_label) === f;
   d.fMainNews = d.mainNews.filter(newsMatch);
   d.fNormalNews = d.normalNews.filter(newsMatch);
-  d.visibleResets = data.resets
-    .filter((r) => data.follows[r.vendor] !== false)
-    .filter((r) => !f || r.vendor === f);
+  /* 重置日历全列（终验 #24）：不受 follows 过滤（空间版 38 条全列），仅厂商筛选芯片可收窄 */
+  d.visibleResets = data.resets.filter((r) => !f || r.vendor === f);
   /* 提醒中心：关闭后 4 小时重现；只有「新紧急项」才提前重现。
      关闭时间以 localStorage 为准（服务端 meta 为兜底），切页/刷新不丢。 */
   d.hasReminders = d.urgentDeals.length > 0 || d.upcomingResets.length > 0 || d.snoozedDeals.length > 0;
@@ -1772,6 +1776,21 @@ function resetBrand(reset) {
     : base;
 }
 
+/* 重置周期徽章：同名多行（同服务不同周期/计划）靠它一眼区分（终验 #4） */
+function resetCycleLabel(cycle) {
+  return cycle === "daily"
+    ? "每日重置"
+    : cycle === "weekly"
+      ? "每周重置"
+      : cycle === "monthly"
+        ? "每月重置"
+        : cycle === "rolling_5h"
+          ? "滚动 5 小时"
+          : cycle === "one_time"
+            ? "一次性额度"
+            : "滚动窗口";
+}
+
 function resetCardHtml(reset) {
   const data = state.data;
   const now = state.now;
@@ -1801,7 +1820,7 @@ function resetCardHtml(reset) {
         ${vendorBlock(brand, 42)}
         <div class="min-w-0">
           <p class="caption font-medium">${esc(resetVendorLabel(reset))}</p>
-          <h3 class="card-title mt-0.5 tx-text">${esc(reset.service)}${reset.plan ? `<span class="ml-2 text-sm font-medium tx-dim">${esc(reset.plan)}</span>` : ""}</h3>
+          <h3 class="card-title mt-0.5 tx-text">${esc(reset.service)}${reset.plan && reset.plan !== reset.service ? `<span class="ml-2 text-sm font-medium tx-dim">${esc(reset.plan)}</span>` : ""}<span class="reset-cycle-chip">${esc(resetCycleLabel(reset.cycle))}</span></h3>
         </div>
       </div>
       ${rightTop}
@@ -1932,13 +1951,13 @@ function readZoneHtml(d) {
   const deals = d.readDeals.map((x) => dealCardHtml(x, {})).join("");
   const news = d.readNews.map((x) => newsCardHtml(x, { clear: true })).join("");
   const dismissed = d.dismissedNews.map((x) => newsCardHtml(x, { clear: true })).join("");
-  return `<section class="mt-12 pt-6" style="border-top:1px solid var(--border)" aria-label="已读区">
-    <button type="button" data-action="read-toggle" aria-expanded="${open}" class="glass-row flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl px-4 text-left transition active:scale-[0.99]">
+  return `<section class="mt-12 pt-6" style="border-top:1px solid var(--border)" aria-label="已读区" data-anim-section="read">
+    <button type="button" data-action="read-toggle" data-section-header aria-expanded="${open}" class="glass-row flex min-h-11 w-full items-center justify-between gap-3 rounded-2xl px-4 text-left transition active:scale-[0.99]">
       <span class="card-title">已读（${d.readCount}）<span class="ml-2 text-xs font-medium tx-dim">看过、知道，但没领的都在这儿</span></span>
       <span class="shrink-0 text-sm font-semibold" style="color:var(--link)">${open ? "收起 ▾" : "展开 ▸"}</span>
     </button>
     ${open
-      ? `<div class="mt-4 space-y-7">
+      ? `<div class="mt-4 space-y-7" data-section-body>
           ${d.readCount === 0 ? `<p class="apple-card p-6 text-center text-sm tx-dim">还没有已读的——在福利卡或大事卡上点「已读」，就会收进这里，以后想领了随时回来点。</p>` : ""}
           ${d.readDeals.length ? `<div><h3 class="text-sm font-semibold tx-dim">已读福利（${d.readDeals.length}）· 按已读时间从新到旧</h3><div class="stagger mt-3 space-y-4">${deals}</div></div>` : ""}
           ${d.readNews.length ? `<div><h3 class="text-sm font-semibold tx-dim">已读大事（${d.readNews.length}）· 按已读时间从新到旧</h3><div class="stagger mt-3 space-y-4">${news}</div></div>` : ""}
@@ -1954,7 +1973,7 @@ const FOLD_DEALS_LIMIT = 6;
 const FOLD_NEWS_LIMIT = 8;
 
 function foldBarHtml(kind, expanded, remain) {
-  return `<button type="button" class="fold-bar${expanded ? " is-open" : ""}" data-action="fold-toggle" data-kind="${kind}" aria-expanded="${expanded}" aria-label="${expanded ? "收起列表" : `展开全部，还有 ${remain} 条`}"><span>${expanded ? "收起" : `展开全部 · 还有 ${remain} 条`}</span><svg class="fold-chev" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M5 9.5 L12 16.5 L19 9.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
+  return `<button type="button" class="fold-bar${expanded ? " is-open" : ""}" data-action="fold-toggle" data-kind="${kind}" data-fold-bar="${kind}" aria-expanded="${expanded}" aria-label="${expanded ? "收起列表" : `展开全部，还有 ${remain} 条`}"><span>${expanded ? "收起" : `展开全部 · 还有 ${remain} 条`}</span><svg class="fold-chev" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M5 9.5 L12 16.5 L19 9.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>`;
 }
 
 function radarTabHtml(d) {
@@ -1985,9 +2004,9 @@ function radarTabHtml(d) {
     </div>
     ${totalDeals > FOLD_DEALS_LIMIT ? foldBarHtml("deals", state.dealsExpanded, totalDeals - FOLD_DEALS_LIMIT) : ""}
     ${d.fExpired.length > 0
-      ? `<section class="mt-7">
-          <button type="button" data-action="expired-toggle" aria-expanded="${state.showExpired}" class="min-h-9 text-sm font-semibold tx-dim transition active:scale-[0.97]">${state.showExpired ? "▾" : "▸"} 已过期（${d.fExpired.length}）</button>
-          ${state.showExpired ? `<div class="stagger mt-3 space-y-4">${expired}</div>` : ""}
+      ? `<section class="mt-7" data-anim-section="expired">
+          <button type="button" data-action="expired-toggle" data-section-header aria-expanded="${state.showExpired}" class="min-h-9 text-sm font-semibold tx-dim transition active:scale-[0.97]">${state.showExpired ? "▾" : "▸"} 已过期（${d.fExpired.length}）</button>
+          ${state.showExpired ? `<div class="stagger mt-3 space-y-4" data-section-body>${expired}</div>` : ""}
         </section>`
       : ""}
     <p class="mt-7 text-xs leading-relaxed tx-dim">福利信息以官方页面为准，领取前请再核对条件与地区限制。本雷达不收集你的账号密码，也不会替你领取——按钮只会把你送到官方页面。</p>
@@ -2019,8 +2038,10 @@ function newsTabHtml(d) {
     </div>
     ${totalMain > FOLD_NEWS_LIMIT ? foldBarHtml("news", state.newsExpanded, totalMain - FOLD_NEWS_LIMIT) : ""}
     ${d.fNormalNews.length > 0
-      ? `<button type="button" data-action="normal-toggle" aria-expanded="${state.showNormalNews}" class="mt-5 min-h-9 text-sm font-semibold tx-dim transition active:scale-[0.97]">${state.showNormalNews ? "▾" : "▸"} 普通更新（${d.fNormalNews.length}）</button>
-         ${state.showNormalNews ? `<div class="stagger mt-3 space-y-4">${normal}</div>` : ""}`
+      ? `<div class="mt-5" data-anim-section="normal">
+          <button type="button" data-action="normal-toggle" data-section-header aria-expanded="${state.showNormalNews}" class="min-h-9 text-sm font-semibold tx-dim transition active:scale-[0.97]">${state.showNormalNews ? "▾" : "▸"} 普通更新（${d.fNormalNews.length}）</button>
+          ${state.showNormalNews ? `<div class="stagger mt-3 space-y-4" data-section-body>${normal}</div>` : ""}
+        </div>`
       : ""}
   </section>`;
 }
@@ -3076,7 +3097,7 @@ function initSwipe(wrap) {
 
   front.addEventListener("pointerdown", (e) => {
     if (e.button != null && e.button !== 0) return;
-    inst.drag = { startX: e.clientX, startY: e.clientY, startPos: inst.x, locked: false, dead: false, pointerId: e.pointerId };
+    inst.drag = { startX: e.clientX, startY: e.clientY, startPos: inst.x, locked: false, dead: false, pointerId: e.pointerId, samples: [] };
   });
   front.addEventListener("pointermove", (e) => {
     const dr = inst.drag;
@@ -3105,6 +3126,10 @@ function initSwipe(wrap) {
     if (!canFav && x > 0) x = 0;
     if (!canDismiss && x < 0) x = 0;
     setX(x);
+    /* 记录最近位移采样，松手时算速度（终验 #21/22 吸附优化） */
+    const tNow = performance.now();
+    dr.samples.push({ x, t: tNow });
+    while (dr.samples.length > 2 && tNow - dr.samples[0].t > 120) dr.samples.shift();
   });
   const end = () => {
     const dr = inst.drag;
@@ -3112,8 +3137,18 @@ function initSwipe(wrap) {
     inst.drag = null;
     if (dr.locked) {
       inst.suppress = true;
-      if (inst.x < -SWIPE_OPEN_THRESHOLD && canDismiss) dock("del");
-      else if (inst.x > SWIPE_OPEN_THRESHOLD && canFav) dock("fav");
+      /* 吸附判定：位移投影 = 当前位移 + 速度×140ms；投影越过阈值即吸附。
+         慢速拖过 40% 直接吸附；短距带速度的甩动也吸附；往回拖则顺势关闭 */
+      let v = 0;
+      const s = dr.samples;
+      if (s.length >= 2) {
+        const a0 = s[0];
+        const b0 = s[s.length - 1];
+        if (b0.t > a0.t) v = (b0.x - a0.x) / (b0.t - a0.t);
+      }
+      const projected = inst.x + v * 140;
+      if (canDismiss && inst.x < -16 && projected < -SWIPE_OPEN_THRESHOLD) dock("del");
+      else if (canFav && inst.x > 16 && projected > SWIPE_OPEN_THRESHOLD) dock("fav");
       else closeSwipe();
     }
   };
@@ -3383,9 +3418,21 @@ function toggleFold(kind) {
     renderTabContent();
     const el = document.querySelector(`[data-fold-list="${kind}"]`);
     if (!el || token !== foldAnimSeq) return;
-    const toH = el.getBoundingClientRect().height;
-    if (Math.abs(toH - fromH) < 1) return;
+    /* 先挂动画隔离类关掉卡片 content-visibility 的屏外估算，再强制布局量自然高，
+       避免量到估算高度导致动画被误判为零位移而瞬时切换（终验 #18） */
     el.classList.add("is-fold-anim");
+    void el.offsetHeight;
+    const toH = el.getBoundingClientRect().height;
+    if (Math.abs(toH - fromH) < 1) {
+      [...el.children].slice(limit).forEach((c, i) => {
+        c.animate(
+          [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 380, delay: Math.min(i * 35, 320), easing: "cubic-bezier(0.22,1,0.36,1)", fill: "backwards" }
+        );
+      });
+      el.classList.remove("is-fold-anim");
+      return;
+    }
     el.style.overflow = "hidden";
     el.style.height = `${fromH}px`;
     const duration = Math.min(680, 300 + (toH - fromH) * 0.09);
@@ -3433,21 +3480,102 @@ function toggleFold(kind) {
       finished = true;
       state[key] = false;
       renderTabContent();
-      if (barTop == null) return;
-      /* 把展开栏带回点击时的屏幕位置：content-visibility 卡片陆续渲染会让
-         栏位漂移，连续几帧校准到稳定（每帧按当前偏差滚动，偏差 <2px 停） */
+      /* 收起后把展开栏平滑带回视口中部（终验 #18，与空间版一致）：
+         content-visibility 卡片陆续渲染会让栏位漂移，连续几帧校准到稳定 */
       const settleBar = (tries) => {
         if (token !== foldAnimSeq) return;
         const newBar = document.querySelector(`[data-action="fold-toggle"][data-kind="${kind}"]`);
         if (!newBar) return;
-        const delta = newBar.getBoundingClientRect().top - barTop;
-        if (Math.abs(delta) >= 2) window.scrollTo(0, window.scrollY + delta);
-        if (tries > 0) setTimeout(() => settleBar(tries - 1), 90);
+        const targetTop = Math.round(window.innerHeight * 0.45);
+        const delta = newBar.getBoundingClientRect().top - targetTop;
+        if (Math.abs(delta) >= 2) {
+          window.scrollTo({ top: window.scrollY + delta, behavior: tries >= 3 ? "smooth" : "auto" });
+        }
+        if (tries > 0) setTimeout(() => settleBar(tries - 1), 120);
       };
       requestAnimationFrame(() => settleBar(3));
     };
     anim.onfinish = done;
     setTimeout(done, duration + 150);
+  }
+}
+
+/* ===== 分区展开/收起高度动画（已读区 / 已过期 / 普通更新）=====
+   与折叠列表同一平滑标准：展开 320ms、收起 280ms 单次高度动画，
+   内容淡入淡出；收起先动画到只剩标题行的高度再渲染收起态，终点严丝合缝（终验 #19） */
+let sectionAnimSeq = 0;
+
+function toggleSectionAnimated(getSection, isOpen, setOpen) {
+  const token = ++sectionAnimSeq;
+  const section = getSection();
+  if (!section || isReducedMotion() || typeof section.animate !== "function") {
+    setOpen(!isOpen());
+    renderTabContent();
+    return;
+  }
+  if (!isOpen()) {
+    const fromH = section.getBoundingClientRect().height;
+    setOpen(true);
+    renderTabContent();
+    const el = getSection();
+    if (!el || token !== sectionAnimSeq) return;
+    el.classList.add("is-section-anim");
+    void el.offsetHeight;
+    const toH = el.getBoundingClientRect().height;
+    if (Math.abs(toH - fromH) < 1) {
+      el.classList.remove("is-section-anim");
+      return;
+    }
+    el.style.overflow = "hidden";
+    el.style.height = `${fromH}px`;
+    const anim = el.animate(
+      [{ height: `${fromH}px` }, { height: `${toH}px` }],
+      { duration: 320, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "forwards" }
+    );
+    const body = el.querySelector("[data-section-body]");
+    if (body) {
+      body.animate(
+        [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
+        { duration: 300, easing: "ease", fill: "backwards" }
+      );
+    }
+    const done = () => {
+      if (token !== sectionAnimSeq) return;
+      el.style.height = "";
+      el.style.overflow = "";
+      el.classList.remove("is-section-anim");
+      anim.cancel();
+    };
+    anim.onfinish = done;
+    setTimeout(done, 470);
+  } else {
+    const header = section.querySelector("[data-section-header]");
+    const fromH = section.getBoundingClientRect().height;
+    const cs = getComputedStyle(section);
+    const toH =
+      (header ? header.getBoundingClientRect().height : 44) +
+      parseFloat(cs.paddingTop || "0") +
+      parseFloat(cs.paddingBottom || "0") +
+      parseFloat(cs.borderTopWidth || "0") +
+      parseFloat(cs.borderBottomWidth || "0");
+    section.classList.add("is-section-anim");
+    section.style.overflow = "hidden";
+    section.style.height = `${fromH}px`;
+    const body = section.querySelector("[data-section-body]");
+    if (body) body.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: "ease", fill: "forwards" });
+    const anim = section.animate(
+      [{ height: `${fromH}px` }, { height: `${toH}px` }],
+      { duration: 280, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "forwards" }
+    );
+    let finished = false;
+    const done = () => {
+      if (finished || token !== sectionAnimSeq) return;
+      finished = true;
+      setOpen(false);
+      renderTabContent();
+    };
+    anim.onfinish = done;
+    setTimeout(done, 430);
   }
 }
 
@@ -3526,16 +3654,25 @@ document.addEventListener("click", (e) => {
         closeAskPanel();
         return;
       case "expired-toggle":
-        state.showExpired = !state.showExpired;
-        renderTabContent();
+        toggleSectionAnimated(
+          () => document.querySelector('[data-anim-section="expired"]'),
+          () => state.showExpired,
+          (v) => { state.showExpired = v; }
+        );
         return;
       case "normal-toggle":
-        state.showNormalNews = !state.showNormalNews;
-        renderTabContent();
+        toggleSectionAnimated(
+          () => document.querySelector('[data-anim-section="normal"]'),
+          () => state.showNormalNews,
+          (v) => { state.showNormalNews = v; }
+        );
         return;
       case "read-toggle":
-        state.showReadZone = !state.showReadZone;
-        renderTabContent();
+        toggleSectionAnimated(
+          () => document.querySelector('[data-anim-section="read"]'),
+          () => state.showReadZone,
+          (v) => { state.showReadZone = v; }
+        );
         return;
       case "restore-deal":
         leaveCard(findCardEl(actionEl), () => setDealState(id, "pending"));
@@ -3569,7 +3706,8 @@ document.addEventListener("click", (e) => {
     }
   }
   const resetCard = e.target.closest("[data-reset-card]");
-  if (resetCard && window.innerWidth <= 767 && !e.target.closest("a,button,label,input")) {
+  /* 整卡点击展开/收起不限宽度（终验 #19：宽屏此前被宽度条件挡住，点击无反应） */
+  if (resetCard && !e.target.closest("a,button,label,input")) {
     toggleReset(resetCard.dataset.resetCard);
     return;
   }

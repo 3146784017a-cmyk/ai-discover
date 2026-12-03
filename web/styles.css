@@ -1836,6 +1836,12 @@ body.sheet-open .scan-ripple {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
+/* 折叠/分区高度动画期间关掉卡片 content-visibility 的屏外估算：
+   量高与动画都以真实布局为准，避免估算高度让动画误判零位移而瞬时切换（终验 #18/#19） */
+[data-fold-list].is-fold-anim > *,
+[data-anim-section].is-section-anim .stagger > * {
+  content-visibility: visible;
+}
 /* 面板底部固定操作区：主按钮整宽 + 域名小字，次操作横排 */
 .sheet-actions {
   flex: none;
@@ -1952,10 +1958,74 @@ body.is-scrolling .level-sweep {
   animation-play-state: paused !important;
 }
 
-/* 重置日历手机扁行的预览行：宽屏恒隐藏（宽屏直接展示完整规则） */
-.reset-preview-row { display: none; }
-/* 展开区头部（玻璃缩小钮行）：宽屏恒隐藏，只在手机展开态出现 */
-.reset-detail-head { display: none; }
+/* 重置卡折叠态（全宽度生效，终验 #19）：默认只露标题行+规则预览行，
+   点卡/点箭头展开完整规则（WAAPI 高度动画 320/280ms）；旧版仅 ≤639px 有此规则，
+   宽屏详情恒展开且预览行隐藏，点击看似无反应 */
+.reset-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.reset-preview {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reset-expand-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: -8px -6px -8px 0;
+  border-radius: 999px;
+  color: var(--dim);
+}
+.reset-card:not(.is-open) .reset-progress { display: none; }
+.reset-card:not(.is-open) .reset-detail { display: none; }
+/* 展开区头部（玻璃缩小钮行）：展开态出现，全宽度一致 */
+.reset-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+.reset-shrink-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: -6px -4px -6px 0;
+  border-radius: 999px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 4px 14px rgba(31, 38, 135, 0.10);
+}
+/* 重置周期徽章：同名多行靠周期一眼区分（终验 #4） */
+.reset-cycle-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--dim);
+  background: rgba(255, 255, 255, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  vertical-align: 2px;
+  white-space: nowrap;
+}
 
 /* ===== 手机紧凑版（≤639px）：卡面只留缩略信息，细节进展开面板 =====
    福利卡：厂商行 + 标题 + 摘要 2 行 + 关键信息行（倒计时/状态/价值）+ 按钮行；

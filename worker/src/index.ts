@@ -862,8 +862,9 @@ await env.DB.prepare(
 .run();
 }
 
-/* 2026-12-02 扩充的厂商库默认不关注（与空间版一致） */
-const DEFAULT_OFF_VENDORS = new Set(["doubao", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "baidu", "harness"]);
+/* 默认全关注：与空间版当前状态一致（空间 getradar 19 家 follows 全开）。
+   旧版默认关 8 家导致重置日历只显示 20/38 条、相关福利被过滤，终验 #24 已纠正。 */
+const DEFAULT_OFF_VENDORS = new Set<string>();
 
 function resolveFollows(raw: unknown): Record<string, boolean> {
 const follows: Record<string, boolean> = {};
