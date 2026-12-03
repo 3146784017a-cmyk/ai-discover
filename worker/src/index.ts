@@ -204,7 +204,7 @@ description:
 "通过 GitHub Education 验证学生身份后，可免费使用 Copilot 的补全、聊天与智能体功能，并含一份 AI Credits 用量额度。",
 value_label: "约 $10/月等值",
 eligibility: "需学生验证（学校邮箱或学籍材料）；GitHub 每月复核资格，毕业后失效。",
-claim_url: "https://github.com/settings/education",
+claim_url: "https://education.github.com/pack",
 source_url: "https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/enable-copilot/set-up-for-students",
 source_name: "GitHub 官方文档",
 points: 40,

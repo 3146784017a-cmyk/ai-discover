@@ -772,7 +772,20 @@ function stripSummaryTail(s: string): string {
  * 中文展示文本抛光（终验 #16 机翻残留）：站点残片与已知误译词统一修正。
  * 应用于全部展示字段（标题/摘要/描述/条件），新扫描与存量修复同一口径。
  */
+function dedupeRepeatedPhrase(s: string): string {
+  /* 标题去重：「Claude Opus 5.5 Claude Opus 5.5 引领…」连续重复产品名/短语折叠为一次 */
+  let out = s;
+  for (let i = 0; i < 3; i++) {
+    const next = out.replace(/^(.{2,48}?)\s+\1(?=[\s，。：:、；;]|$)/, "$1");
+    if (next === out) break;
+    out = next;
+  }
+  out = out.replace(/([A-Za-z][A-Za-z0-9'’ .-]{2,40}?)\s+\1(?=[\s，。：:、；;]|$)/g, "$1");
+  return out;
+}
+
 function polishZhText(s: string): string {
+  s = dedupeRepeatedPhrase(s);
   if (!s) return s;
   let out = s
     .replace(/GitHubZ/g, "GitHub")
@@ -2569,7 +2582,15 @@ export async function repairStoredData(
     pushJob(st.summary, { key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
   }
   const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 6);
-  const capped = runnable.slice(0, 16);
+  /* 新闻与福利翻译任务交错排队，避免福利任务占满批次饿死新闻（回填期新闻长时间不可见） */
+  const newsJobs = runnable.filter((j) => j.type === "news");
+  const dealJobs = runnable.filter((j) => j.type === "deal");
+  const interleaved: TJob[] = [];
+  for (let i = 0; i < Math.max(newsJobs.length, dealJobs.length); i++) {
+    if (newsJobs[i]) interleaved.push(newsJobs[i]);
+    if (dealJobs[i]) interleaved.push(dealJobs[i]);
+  }
+  const capped = interleaved.slice(0, 24);
   if (capped.length) {
     const out = await translateTexts(env, capped.map((j) => j.original));
     collectDebug(out.debug, out.method);
@@ -2627,6 +2648,11 @@ export async function repairStoredData(
     ["Voxtral Transcribe 3", "Voxtral Transcribe 3：技术内幕"],
   ];
   let t2sFixed = 0;
+  /* 已知失效领取链接修正（GitHub 教育设置页对未登录返回 404，改指教育包主页） */
+  const claimFix = await env.DB.prepare(
+    "UPDATE deals SET claim_url = 'https://education.github.com/pack' WHERE claim_url = 'https://github.com/settings/education'"
+  ).run();
+  if ((claimFix.meta?.changes ?? 0) > 0) fixed.push(`claim-link-fix rows=${claimFix.meta.changes}`);
   /* 原文被截断（带省略号）或中文标题本身半截时，展示标题补省略号，不裸结尾（终验 #11） */
   const titleEllipsis = (display: string, original: string): string =>
     (original.trim().endsWith("…") || zhTitleFragment(display)) && display.trim() && !/[。！？.!?…」”）)]$/.test(display.trim())

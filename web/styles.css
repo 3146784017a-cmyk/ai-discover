@@ -2845,3 +2845,17 @@ body.is-scrolling .level-sweep {
 .follow-row { padding: 13px 16px; }
 .level-card .text-xs { font-size: 12px; }
 .reset-vendor { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* AI 大事卡头/按钮行对齐空间版（2026-12-03 用户截图修复） */
+.news-meta .glass-chip { flex: none; white-space: nowrap; font-size: 11.5px; padding: 3px 8px; }
+.news-vendor { font-size: 12.5px; }
+.news-meta .tnum { font-size: 11.5px; }
+.news-actions { flex-wrap: nowrap; margin-top: 12px; }
+.news-update-chip {
+  flex: none; white-space: nowrap; font-size: 11px; font-weight: 700; line-height: 1;
+  padding: 5px 8px; border-radius: 999px; color: #b64400; background: rgba(255,149,0,0.18);
+  border: 1px solid rgba(255,149,0,0.35);
+}
+.editorial-card .news-update-chip { color: #ffb38a; background: rgba(255,149,0,0.22); border-color: rgba(255,179,138,0.4); }
+.news-meta { gap: 5px; }
+.news-vendor { font-size: 12px; }

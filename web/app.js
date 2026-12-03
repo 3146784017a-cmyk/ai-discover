@@ -615,18 +615,49 @@ function afterData() {
   syncScanStageTimer();
 }
 
+let lastDataFp = "";
+function dataFingerprint(data) {
+  const s = JSON.stringify(data ?? {});
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return `${h}:${s.length}`;
+}
+let pendingPollRender = false;
+function deferredPollRender() {
+  if (document.hidden || isInteractionBusy()) {
+    if (!pendingPollRender) {
+      pendingPollRender = true;
+      const retry = () => {
+        if (document.hidden || isInteractionBusy()) { setTimeout(retry, 600); return; }
+        pendingPollRender = false;
+        render();
+      };
+      setTimeout(retry, 600);
+    }
+    return;
+  }
+  render();
+}
 function startPolling() {
   if (pollTimer != null) return;
   pollTimer = setInterval(async () => {
+    if (document.hidden) return;
     try {
-      state.data = normalizeData(await api("/api/radar"));
+      const fresh = normalizeData(await api("/api/radar"));
+      const fp = dataFingerprint(fresh);
+      if (fp === lastDataFp) return;
+      lastDataFp = fp;
+      state.data = fresh;
       afterData();
-      render();
+      deferredPollRender();
     } catch {
       /* 继续轮询 */
     }
   }, 4000);
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.data) loadData();
+});
 
 function stopPolling() {
   if (pollTimer != null) clearInterval(pollTimer);
@@ -1709,14 +1740,14 @@ function newsCardHtml(item, opts = {}) {
           ${item.favorite ? favBadge() : ""}
           ${item.vendor_label ? `<span class="news-vendor" style="color:${subColor}">${esc(newsVendorLabel(item))}</span>` : ""}
           <span class="tnum shrink-0" style="color:${subColor}">${esc(item.event_date)}</span>
-          ${isRead ? `<span class="glass-chip" style="${stateChipStyle}">已读</span>` : ""}
-          ${isDismissed ? `<span class="glass-chip" style="${stateChipStyle}">已忽略</span>` : ""}
-          ${item.has_update ? `<span class="glass-chip" style="color:#b64400;background:rgba(255,149,0,0.16)">有更新</span>` : ""}
+          ${isRead ? `<span class="glass-chip shrink-0" style="${stateChipStyle}">已读</span>` : ""}
+          ${isDismissed ? `<span class="glass-chip shrink-0" style="${stateChipStyle}">已忽略</span>` : ""}
         </div>
       </div>
       <h3 class="news-title" style="color:${dark ? "#ffffff" : "var(--text)"}">${esc(item.title)}</h3>
       <p class="news-summary" style="color:${dark ? "rgba(255,255,255,0.85)" : "var(--text)"};opacity:${dark ? 1 : 0.92}">${esc(item.summary)}</p>
       <div class="news-actions">
+        ${item.has_update ? `<span class="news-update-chip">有更新</span>` : ""}
         ${item.source_url ? `<a class="news-source" style="color:${dark ? "rgba(255,255,255,0.85)" : "var(--link)"}" href="${esc(item.source_url)}" target="_blank" rel="noreferrer">来源：${esc(item.source_name || "原文")}${/\d{4}/.test(item.source_name || "") ? "" : ` (${esc(item.event_date)})`} →</a>` : ""}
         ${isRead || isDismissed ? `<button type="button" class="btn-pill pill-neutral" data-action="news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>` : ""}
         <button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">问 AI</button>
@@ -2294,6 +2325,8 @@ function tabContentHtml(d) {
 function computeSignature(d) {
   if (!d) return "nodata";
   const ids = (arr) => arr.map((x) => `${x.id}:${x.state}:${x.favorite ? 1 : 0}:${x.has_update ? 1 : 0}`).join(",");
+  const data = state.data;
+  const sp = data?.scan_progress;
   return [
     state.tab,
     state.deferredVendor ?? "",
@@ -2309,7 +2342,28 @@ function computeSignature(d) {
     ids(d.readDeals),
     ids(d.readNews),
     ids(d.dismissedNews),
+    ids(d.snoozedDeals ?? []),
+    ids(d.dismissedDeals ?? []),
     d.showRemindersPanel ? d.remindersCount : 0,
+    state.sort,
+    state.dealsExpanded ? 1 : 0,
+    state.newsExpanded ? 1 : 0,
+    state.showReadZone ? 1 : 0,
+    state.showExpired ? 1 : 0,
+    [...state.resetOpen].sort().join(","),
+    state.scan.phase,
+    sp ? `${sp.done}/${sp.total}/${sp.active ? 1 : 0}` : "",
+    data?.last_scan_at ?? "",
+    data?.total_points ?? "",
+    JSON.stringify(data?.follows ?? {}),
+    (data?.subscribed ?? []).join(","),
+    (data?.keywords ?? []).join(","),
+    state.undo ? state.undo.text : "",
+    state.ask ? `${state.ask.kind}:${state.ask.id}` : "",
+    state.remindersLeaving ? 1 : 0,
+    state.loading ? 1 : 0,
+    state.loadFailed ? 1 : 0,
+    Math.floor(state.now / 60000),
   ].join(";");
 }
 
@@ -2325,6 +2379,11 @@ function render() {
   const d = state.data ? derived() : null;
   const tabChanged = state.tab !== lastTabRendered;
   const sig = computeSignature(d);
+  /* 指纹未变不重建 DOM（轮询/周期渲染防卡顿）：倒计时按分钟粒度已含在指纹里 */
+  if (!tabChanged && sig === lastSignature && lastSignature !== "") {
+    if (state.detail && !sheetState.entering && !sheetState.leaving && !sheetState.dragLeaving && !sheetState.dragging) renderSheet(true);
+    return;
+  }
   const staticStagger = !tabChanged && sig === lastSignature;
   const scrollY = window.scrollY;
   const titleStyle = tabChanged ? "" : ` style="animation:none"`;
@@ -3465,7 +3524,10 @@ function closeResetsDom() {
 const uiBusyTokens = new Set();
 function busyAdd(t) { uiBusyTokens.add(t); }
 function busyDel(t) { uiBusyTokens.delete(t); }
+let lastScrollAt = 0;
+window.addEventListener("scroll", () => { lastScrollAt = Date.now(); }, { passive: true });
 function isInteractionBusy() {
+  if (Date.now() - lastScrollAt < 180) return true;
   if (uiBusyTokens.size > 0) return true;
   for (const inst of swipeInstances.values()) if (inst.side || inst.drag) return true;
   if (sheetState.dragging || sheetState.dragLeaving || sheetState.entering || sheetState.leaving) return true;
@@ -3965,6 +4027,7 @@ window.addEventListener("resize", () => {
 let renderDeferSince = 0;
 function schedulePeriodicRender() {
   setTimeout(() => {
+    if (document.hidden) { schedulePeriodicRender(); return; }
     state.now = Date.now();
     if (state.data && isInteractionBusy() && (renderDeferSince === 0 || Date.now() - renderDeferSince < 60000)) {
       if (!renderDeferSince) renderDeferSince = Date.now();
