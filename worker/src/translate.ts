@@ -188,8 +188,39 @@ function polishChinese(s: string): string {
 
 /* ---------------- 校验 ---------------- */
 
+/* 中文大单位归一化：11.27亿→1127000000、83万→830000、十一亿→1100000000 */
+const CN_VAL: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+function cnParse(s: string): number | null {
+  let total = 0;
+  let cur = 0;
+  let seen = false;
+  for (const ch of s) {
+    if (ch in CN_VAL) {
+      cur = CN_VAL[ch];
+      seen = true;
+    } else if (ch === "十") { total += (cur || 1) * 10; cur = 0; seen = true; }
+    else if (ch === "百") { total += (cur || 1) * 100; cur = 0; seen = true; }
+    else if (ch === "千") { total += (cur || 1) * 1000; cur = 0; seen = true; }
+    else return null;
+  }
+  return seen ? total + cur : null;
+}
+function normalizeCnUnits(s: string): string {
+  let out = s.replace(/(\d+(?:\.\d+)?)\s*亿/g, (_, n) => String(Math.round(Number(n) * 1e8)));
+  out = out.replace(/(\d+(?:\.\d+)?)\s*万/g, (_, n) => String(Math.round(Number(n) * 1e4)));
+  out = out.replace(/([零〇一二两三四五六七八九十百千]+)\s*亿/g, (m, cn) => {
+    const v = cnParse(cn);
+    return v == null ? m : String(v * 1e8);
+  });
+  out = out.replace(/([零〇一二两三四五六七八九十百千]+)\s*万/g, (m, cn) => {
+    const v = cnParse(cn);
+    return v == null ? m : String(v * 1e4);
+  });
+  return out;
+}
+
 function numberTokens(s: string): string[] {
-  const norm = s.replace(/[０-９]/g, (c) => String(c.charCodeAt(0) - 0xff10)).replace(/,/g, "");
+  const norm = normalizeCnUnits(s.replace(/[０-９]/g, (c) => String(c.charCodeAt(0) - 0xff10))).replace(/,/g, "");
   /* 规范化：去前导零/尾随零（02→2、5.20→5.2），日期与金额的写法差异不误判丢失 */
   return (norm.match(/\d+(?:\.\d+)?/g) ?? []).map((t) => {
     const [int, frac] = t.split(".");
