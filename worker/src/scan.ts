@@ -824,6 +824,11 @@ function polishZhText(s: string): string {
     .replace(/他的点(?=[如何发现分享在会就也都])/g, "他的 Dots")
     .replace(/和点(?=[。．，,）)])/g, "和 Dots")
     .replace(/一个巢/g, "Leave a Nest")
+    /* off/credits 机翻：44% 离 → 44% 折扣；API 学分 → API 额度 */
+    .replace(/(\d+(?:\.\d+)?)%\s*离(?=[\/、，。：:\s）)]|$)/g, "$1% 折扣")
+    .replace(/API 学分/g, "API 额度")
+    .replace(/Computer 学分/g, "Computer 额度")
+    .replace(/计算机学分/g, "Computer 额度")
     .replace(/承包商充分行使/g, "承销商充分行使")
     .replace(/承包商购买/g, "承销商购买")
     .replace(/([A-Za-z]),([A-Z])/g, "$1, $2");
