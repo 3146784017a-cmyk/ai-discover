@@ -60,7 +60,7 @@ export function needsTranslation(text: string): boolean {
   if (!t) return false;
   /* 先剥掉专有名词再判定：「MiniMax M3」这类只有产品名+编号的文本无可译内容，不送机翻 */
   const { text: protectedText } = protectTerms(t);
-  const stripped = protectedText.replace(/ZXQ\d+QXZ/g, " ");
+  const stripped = protectedText.replace(/ZXQ\d+QXZ|ZNP\d+PNZ/g, " ");
   const han = (t.match(HAN_RE) ?? []).length;
   const words = (stripped.match(LATIN_WORD_RE) ?? []).filter((w) => w.length >= 2);
   const latinLetters = words.reduce((n, w) => n + w.length, 0);
@@ -85,6 +85,7 @@ const PROTECTED_TERMS = [
 ];
 
 const PLACEHOLDER_RE = /Z\s*X\s*Q\s*(\d+)\s*Q\s*X\s*Z/gi;
+const NUM_PLACEHOLDER_RE = /Z\s*N\s*P\s*(\d+)\s*P\s*N\s*Z/gi;
 
 function protectTerms(text: string): { text: string; terms: string[] } {
   const terms: string[] = [];
@@ -105,11 +106,21 @@ function protectTerms(text: string): { text: string; terms: string[] } {
     terms.push(m);
     return `ZXQ${idx}QXZ`;
   });
+  /* 数字/金额/百分比同样占位保护：机翻常把 72、4 这类数字改成中文数词或吞掉，
+     占位后原样还原，number-lost 校验不再误杀（占位符自身编号的数字除外） */
+  out = out.replace(/\d+(?:\.\d+)?%?/g, (m, offset: number, str: string) => {
+    if (/ZXQ$/.test(str.slice(Math.max(0, offset - 3), offset))) return m;
+    const idx = terms.length;
+    terms.push(m);
+    return `ZNP${idx}PNZ`;
+  });
   return { text: out, terms };
 }
 
 function restoreTerms(text: string, terms: string[]): string {
-  return text.replace(PLACEHOLDER_RE, (m, n) => terms[Number(n)] ?? m);
+  return text
+    .replace(PLACEHOLDER_RE, (m, n) => terms[Number(n)] ?? m)
+    .replace(NUM_PLACEHOLDER_RE, (m, n) => terms[Number(n)] ?? m);
 }
 
 /* ---------------- 译后处理 ---------------- */
@@ -190,22 +201,30 @@ function numberTokens(s: string): string[] {
 function validateTranslation(source: string, translated: string, terms: string[]): string | null {
   const out = translated.trim();
   if (!out) return "empty";
-  if (/Z\s*X\s*Q\s*\d+\s*Q\s*X\s*Z/i.test(out)) return "placeholder-residue";
+  if (/Z\s*X\s*Q\s*\d+\s*Q\s*X\s*Z/i.test(out) || /Z\s*N\s*P\s*\d+\s*P\s*N\s*Z/i.test(out)) return "placeholder-residue";
   const han = (out.match(HAN_RE) ?? []).length;
   if (han < 2) return "han<2";
   if (out.length > Math.max(400, source.length * 3)) return "too-long";
   /* 数字/金额不得丢失（允许千分位、全角与前导零差异） */
   const outNums = new Set(numberTokens(out));
   for (const n of new Set(numberTokens(source))) if (!outNums.has(n)) return `number-lost:${n}`;
-  /* 受保护专有名词必须仍在（大小写不敏感） */
+  /* 受保护专有名词必须仍在（大小写不敏感）；国家/地区缩略词允许中文等价译名 */
+  const TERM_EQUIV: Record<string, string[]> = { UK: ["英国"], US: ["美国"], USA: ["美国"], EU: ["欧盟"] };
   const lower = out.toLowerCase();
-  for (const t of terms) if (!lower.includes(t.toLowerCase())) return `term-lost:${t}`;
+  for (const t of terms) {
+    const ok = lower.includes(t.toLowerCase()) || (TERM_EQUIV[t.toUpperCase()] ?? []).some((e) => out.includes(e));
+    if (!ok) return `term-lost:${t}`;
+  }
   /* 英文长句不得残留（先剥掉受保护专有名词再判，避免产品名串误判） */
   let stripped = out;
   for (const t of terms) {
     stripped = stripped.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), " ");
   }
-  if (EN_CLAUSE_RE.test(stripped)) return "en-clause";
+  if (EN_CLAUSE_RE.test(stripped)) {
+    /* 残留英文词 ≤3 个的短片段（如口号尾巴）放行，整句未译才判失败 */
+    const residual = (stripped.match(LATIN_WORD_RE) ?? []).filter((w) => w.length >= 2);
+    if (residual.length > 3) return "en-clause";
+  }
   return null;
 }
 
@@ -232,14 +251,14 @@ function extractTranslatedText(raw: unknown): string | null {
   return null;
 }
 
-async function runSync(ai: AiBindingLike, text: string): Promise<string | null> {
+async function runSync(ai: AiBindingLike, text: string, timeoutMs: number = SYNC_TIMEOUT_MS): Promise<string | null> {
   const attempts: Record<string, string>[] = [
     { text, source_lang: "en", target_lang: "zh" },
     { text, source_lang: "english", target_lang: "chinese" },
   ];
   for (const input of attempts) {
     try {
-      const raw = await withTimeout(ai.run(MODEL, input), SYNC_TIMEOUT_MS);
+      const raw = await withTimeout(ai.run(MODEL, input), timeoutMs);
       const out = extractTranslatedText(raw);
       if (out) return out;
     } catch {
@@ -307,8 +326,12 @@ async function translateOne(
   item: BatchItem,
   debug: { source: string; raw: string; reason: string }[],
 ): Promise<string | null> {
-  /* 保护版同步 → 无保护版同步，逐级校验 */
-  const protectedOut = await runSync(ai, item.protectedText);
+  /* 保护版同步 → 无保护版同步，逐级校验；保护版无输出时隔 600ms 用更长超时重试一次 */
+  let protectedOut = await runSync(ai, item.protectedText);
+  if (!protectedOut) {
+    await sleep(600);
+    protectedOut = await runSync(ai, item.protectedText, 10_000);
+  }
   if (protectedOut) {
     const restored = polishChinese(restoreTerms(protectedOut, item.terms));
     const reason = validateTranslation(item.source, restored, item.terms);
