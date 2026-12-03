@@ -260,13 +260,20 @@ function validateTranslation(source: string, translated: string, terms: string[]
      语义化（如 72 小时→三天、NVL72 型号尾数）放行，避免整字段陪葬 */
   const outNums = new Set(numberTokens(out));
   const missing = [...new Set(numberTokens(source))].filter((n) => !outNums.has(n));
-  const isCritical = (n: string): boolean =>
-    n.includes(".") || n.length >= 4 || source.includes(`$${n}`) || source.includes(`${n}%`) || source.includes(`${n} %`);
+  const isCritical = (n: string): boolean => {
+    if (n.includes(".") || source.includes(`$${n}`) || source.includes(`${n}%`) || source.includes(`${n} %`)) return true;
+    if (n.length >= 4) {
+      /* 中文日期里的年份被机翻省略但月日保留时放行（如 2026年11月12日→11月12日） */
+      if (/^20\d\d$/.test(n) && source.includes(`${n}年`) && out.includes("月") && out.includes("日")) return false;
+      return true;
+    }
+    return false;
+  };
   const critMissing = missing.filter(isCritical);
   if (critMissing.length) return `number-lost:${critMissing[0]}`;
   if (missing.length > 1) return `number-lost:${missing[0]}`;
   /* 受保护专有名词必须仍在（大小写不敏感）；国家/地区缩略词允许中文等价译名 */
-  const TERM_EQUIV: Record<string, string[]> = { UK: ["英国"], US: ["美国"], USA: ["美国"], EU: ["欧盟"] };
+  const TERM_EQUIV: Record<string, string[]> = { UK: ["英国"], US: ["美国"], USA: ["美国"], EU: ["欧盟"], AI: ["人工智能"], MICROSOFT: ["微软"], GOOGLE: ["谷歌"] };
   const lower = out.toLowerCase();
   for (const t of terms) {
     const ok = lower.includes(t.toLowerCase()) || (TERM_EQUIV[t.toUpperCase()] ?? []).some((e) => out.includes(e));
