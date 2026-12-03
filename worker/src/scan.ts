@@ -1713,10 +1713,11 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     bodyCol: "description" | "summary",
     obodyCol: "original_description" | "original_summary",
   ): Promise<void> => {
-    interface Row { id: number; vendor_id: string | null; title: string; original_title: string; body: string; obody: string; source_url: string; discovered_at: number; event_date: string }
+    interface Row { id: number; vendor_id: string | null; title: string; original_title: string; body: string; obody: string; source_url: string; discovered_at: number; event_date: string; dedupe_key: string }
     const { results: rows } = await env.DB.prepare(
-      `SELECT id, vendor_id, title, original_title, ${bodyCol} AS body, ${obodyCol} AS obody, source_url, discovered_at, ${table === "news_items" ? "event_date" : "'' AS event_date"} FROM ${table}`,
+      `SELECT id, vendor_id, title, original_title, ${bodyCol} AS body, ${obodyCol} AS obody, source_url, discovered_at, dedupe_key, ${table === "news_items" ? "event_date" : "'' AS event_date"} FROM ${table}`,
     ).all<Row>();
+    const isSeedRow = (r: Row): boolean => /^(seed|import):/.test(r.dedupe_key ?? "");
     const groups = new Map<string, Row[]>();
     for (const r of rows) {
       /* 分组以原文标题为准（展示标题已译中文，同原文不同译法不能拆组）；
@@ -1748,7 +1749,12 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       }
       for (const cluster of clusters) {
         if (cluster.length <= 1) continue;
-        const best = [...cluster].sort(
+        /* 种子行（含空间导入）永不作为去重删除对象：删了会被 seedData 重插，造成 id churn 与译文重置循环；
+           种子与扫描孪生时删扫描行；全种子簇整簇保留 */
+        const seedRows = cluster.filter(isSeedRow);
+        if (seedRows.length === cluster.length) continue;
+        const pool = seedRows.length > 0 ? seedRows : cluster;
+        const best = [...pool].sort(
           (a, b) =>
             /* 保留行优先标题完整者：半截标题（英文残词/中文残缺结尾）降权 */
             Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
@@ -1758,7 +1764,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
             a.id - b.id,
         )[0];
         for (const r of cluster) {
-          if (r.id === best.id) continue;
+          if (r.id === best.id || isSeedRow(r)) continue;
           deletedIds.add(r.id);
           stmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
           stmts.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
@@ -1914,7 +1920,10 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     const xStmts: D1PreparedStatement[] = [];
     for (const cluster of xClusters.values()) {
       if (cluster.length <= 1) continue;
-      const best = [...cluster].sort(
+      const seedRowsX = cluster.filter(isSeedRow);
+      if (seedRowsX.length === cluster.length) continue;
+      const poolX = seedRowsX.length > 0 ? seedRowsX : cluster;
+      const best = [...poolX].sort(
         (a, b) =>
           /* 保留行优先已译中文的展示标题（避免合并后整卡回英文再重译），且标题完整者优先于半截标题 */
           Number(hanCount(b.title) >= 2) - Number(hanCount(a.title) >= 2) ||
@@ -1925,7 +1934,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
           a.id - b.id,
       )[0];
       for (const r of cluster) {
-        if (r.id === best.id) continue;
+        if (r.id === best.id || isSeedRow(r)) continue;
         xStmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
         xStmts.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
         xStmts.push(env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id));
@@ -2375,11 +2384,15 @@ export async function repairStoredData(
       groups.set(k, [...(groups.get(k) ?? []), r]);
     }
     const keep: T[] = [];
+    const isSeed = (r: T): boolean => /^(seed|import):/.test(((r as { dedupe_key?: string }).dedupe_key) ?? "");
     for (const r of rows) {
       const g = groups.get(keyOf(r)) ?? [r];
       if (g.length <= 1) { keep.push(r); continue; }
+      /* 种子行永不删（防 seedData 重插 churn）：组内有种子时只删非种子重复行 */
+      if (isSeed(r)) { keep.push(r); continue; }
+      const seedInGroup = g.some(isSeed);
       const best = [...g].sort((a, b) => score(b) - score(a) || a.id - b.id)[0];
-      if (r.id === best.id) keep.push(r);
+      if (!seedInGroup && r.id === best.id) keep.push(r);
       else {
         await env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id).run();
         await env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id).run();
