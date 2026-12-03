@@ -2298,7 +2298,7 @@ export async function repairStoredData(
     if (hasTraditional(st.summary)) { st.summary = toSimplified(st.summary); dirty = true; }
     if (dirty) {
       t2sFixed++;
-      await env.DB.prepare("UPDATE news SET title = ?, summary = ? WHERE id = ?")
+      await env.DB.prepare("UPDATE news_items SET title = ?, summary = ? WHERE id = ?")
         .bind(st.title, st.summary, st.id).run();
     }
   }
