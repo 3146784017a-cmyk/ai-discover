@@ -825,7 +825,7 @@ function polishZhText(s: string): string {
     .replace(/和点(?=[。．，,）)])/g, "和 Dots")
     .replace(/一个巢/g, "Leave a Nest")
     /* off/credits 机翻：44% 离 → 44% 折扣；API 学分 → API 额度 */
-    .replace(/(\d+(?:\.\d+)?)%\s*离(?=[\/、，。：:\s）)]|$)/g, "$1% 折扣")
+    .replace(/(\d+(?:\.\d+)?)%\s*离/g, "$1% 折扣")
     .replace(/API 学分/g, "API 额度")
     .replace(/Computer 学分/g, "Computer 额度")
     .replace(/计算机学分/g, "Computer 额度")
@@ -1511,7 +1511,14 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined);
     if (!prev) {
       const nsu = normSourceUrl(d.sourceUrl);
-      const sameSource = nsu ? dealByVendorSource.get(`${d.vendorId}|${nsu}`) ?? [] : [];
+      let sameSource = nsu ? dealByVendorSource.get(`${d.vendorId}|${nsu}`) ?? [] : [];
+      if (!sameSource.length && host) {
+        /* 同厂商同域名标题高度相似也视为同一条（提取标题变体/落地页路径变化防重复插入 churn） */
+        sameSource = [...dealByVendorTitle.entries()]
+          .filter(([k]) => k.startsWith(`${d.vendorId}|`))
+          .map(([, r]) => r)
+          .filter((r) => hostOfUrl(r.source_url) === host);
+      }
       if (sameSource.length) {
         const candTokens = titleTokens(oTitle);
         let best: ExistingDeal | undefined;
@@ -1524,7 +1531,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
           const score = valueHit ? 1 : inter / union;
           if (score > bestScore) { bestScore = score; best = r; }
         }
-        if (best && bestScore >= 0.25) prev = best;
+        if (best && bestScore >= 0.6) prev = best;
       }
     }
     /* 短提取不覆盖长存量（同新闻守卫）：描述/条件提取过短时保留库里已有文本 */
@@ -1746,6 +1753,13 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     const isSeedRow = (r: Row): boolean => /^(seed|import):/.test(r.dedupe_key ?? "");
     const groups = new Map<string, Row[]>();
     for (const r of rows) {
+      /* 展示标题（中文）完全一致且同厂商 → 同一事件（导入中文原文 vs 扫描英文原文的跨语言对靠此归组） */
+      const dt = normTitle(stripTitleSuffix(titleCore(r.title)));
+      if (dt && (r.title.match(/[\u3400-\u9fff]/g) ?? []).length >= 4) {
+        const dk = `disp|${r.vendor_id ?? ""}|${dt}`;
+        if (!groups.has(dk)) groups.set(dk, []);
+        groups.get(dk)!.push(r);
+      }
       /* 分组以原文标题为准（展示标题已译中文，同原文不同译法不能拆组）；
          尾随厂商名拼缀先剥离，后缀变体归入同组 */
       const nt = normTitle(stripTitleSuffix(titleCore(r.original_title || r.title)));
@@ -1755,7 +1769,8 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     }
     const stmts: D1PreparedStatement[] = [];
     const deletedIds = new Set<number>();
-    for (const group of groups.values()) {
+    for (const rawGroup of groups.values()) {
+      const group = rawGroup.filter((r) => !deletedIds.has(r.id));
       if (group.length <= 1) continue;
       /* 原文标题完整一致（规范化后 ≥12 字符）即同一事件：多方同发同一声明
          （如后量子加密联合声明 Anthropic/OpenAI 各发一版）只留一张卡，不受厂商/域名限制 */
@@ -1782,11 +1797,11 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         const pool = seedRows.length > 0 ? seedRows : cluster;
         const best = [...pool].sort(
           (a, b) =>
-            /* 保留行优先标题完整者：半截标题（英文残词/中文残缺结尾）降权 */
+            /* 保留行优先标题完整者，其次最早发现（id 稳定、防代际 churn），正文长仅作末位参考 */
             Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
               Number(!(looksTruncatedTitle(a.original_title || a.title) || zhTitleFragment(a.title))) ||
-            ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
             a.discovered_at - b.discovered_at ||
+            ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
             a.id - b.id,
         )[0];
         for (const r of cluster) {
@@ -1951,12 +1966,12 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       const poolX = seedRowsX.length > 0 ? seedRowsX : cluster;
       const best = [...poolX].sort(
         (a, b) =>
-          /* 保留行优先已译中文的展示标题（避免合并后整卡回英文再重译），且标题完整者优先于半截标题 */
+          /* 保留行优先已译中文的展示标题（避免合并后整卡回英文再重译），其次最早发现保 id 稳定 */
           Number(hanCount(b.title) >= 2) - Number(hanCount(a.title) >= 2) ||
           Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
             Number(!(looksTruncatedTitle(a.original_title || a.title) || zhTitleFragment(a.title))) ||
-          ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
           a.discovered_at - b.discovered_at ||
+          ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
           a.id - b.id,
       )[0];
       for (const r of cluster) {
@@ -2448,7 +2463,7 @@ export async function repairStoredData(
       /* 种子行永不删（防 seedData 重插 churn）：组内有种子时只删非种子重复行 */
       if (isSeed(r)) { keep.push(r); continue; }
       const seedInGroup = g.some(isSeed);
-      const best = [...g].sort((a, b) => score(b) - score(a) || a.id - b.id)[0];
+      const best = [...g].sort((a, b) => a.id - b.id || score(b) - score(a))[0];
       if (!seedInGroup && r.id === best.id) keep.push(r);
       else {
         await env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id).run();

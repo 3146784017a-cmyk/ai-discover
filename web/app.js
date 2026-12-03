@@ -1820,8 +1820,8 @@ function resetCycleLabel(reset) {
 /* 无固定钟点的右上徽章：按规则语义区分，同名对不许同文案 */
 function resetNoClockLabel(reset) {
   if (reset.cycle === "one_time") return "一次性额度 · 不重置";
-  if (/shared/.test(reset.key || "")) return "共享额度池 · 无固定钟点";
-  if (reset.cycle === "rolling_5h") return "滚动 5 小时窗口 · 无固定钟点";
+  if (/shared/.test(reset.key || "")) return "共享额度池";
+  if (reset.cycle === "rolling_5h") return "滚动 5 小时 · 无固定钟点";
   return "滚动窗口 · 无固定钟点";
 }
 
