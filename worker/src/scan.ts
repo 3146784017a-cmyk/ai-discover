@@ -14,7 +14,7 @@
  */
 
 import { VENDORS, type SourceDef, type VendorDef } from "./sources";
-import { needsTranslation, translateTexts, type AiBindingLike } from "./translate";
+import { needsTranslation, translateTexts, toSimplified, hasTraditional, type AiBindingLike } from "./translate";
 
 export interface Env {
   DB: D1Database;
@@ -1603,6 +1603,26 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         const hostA = hostOfUrl(a.source_url);
         if (!hostA || hostA !== hostOfUrl(b.source_url)) continue;
         if (Math.abs(dateOf(a) - dateOf(b)) > windowMs) continue;
+        /* 强信号优先：去语言前缀后 URL slug 完全一致（如 /blog/perception-bench ↔
+           /en/blog/perception-bench）即同一篇双语版，直接合并，不再要求标题含数字特征词 */
+        const slugOfEarly = (u: string): string => {
+          try {
+            return new URL(u).pathname
+              .toLowerCase()
+              .split("/")
+              .filter((seg) => seg && !["zh", "en", "zh-cn", "en-us", "cn"].includes(seg))
+              .join("/");
+          } catch {
+            return "";
+          }
+        };
+        const slugEarly = slugOfEarly(a.source_url);
+        if (slugEarly.length >= 8 && slugEarly === slugOfEarly(b.source_url)) {
+          const ra0 = find(a.id);
+          const rb0 = find(b.id);
+          if (ra0 !== rb0) parent.set(ra0, rb0);
+          continue;
+        }
         const ta = latinTokens(a.original_title || a.title);
         const tb = latinTokens(b.original_title || b.title);
         const shared = [...ta].filter((w) => tb.has(w));
@@ -2248,6 +2268,41 @@ export async function repairStoredData(
   }
   await setMeta(env, "translation_attempts", JSON.stringify(tAttempts));
   await setMeta(env, "translation_done", JSON.stringify([...tDone]));
+  /* 存量繁体清理 + 生硬标题润色：展示字段含繁体字则转简体落库；
+     已知机翻生硬标题按原文子串替换为润色版 */
+  const TITLE_POLISH: Array<[string, string]> = [
+    ["weekly Computer usage", "Perplexity Pro 新增每周 Computer 使用额度"],
+    ["Voxtral Transcribe 3", "Voxtral Transcribe 3：技术内幕"],
+  ];
+  let t2sFixed = 0;
+  for (const st of dealState.values()) {
+    let dirty = false;
+    for (const [orig, polished] of TITLE_POLISH) {
+      if (st.oTitle.includes(orig) && st.title !== polished) { st.title = polished; dirty = true; }
+    }
+    if (hasTraditional(st.title)) { st.title = toSimplified(st.title); dirty = true; }
+    if (hasTraditional(st.description)) { st.description = toSimplified(st.description); dirty = true; }
+    if (hasTraditional(st.eligibility)) { st.eligibility = toSimplified(st.eligibility); dirty = true; }
+    if (dirty) {
+      t2sFixed++;
+      await env.DB.prepare("UPDATE deals SET title = ?, description = ?, eligibility = ? WHERE id = ?")
+        .bind(st.title, st.description, st.eligibility, st.id).run();
+    }
+  }
+  for (const st of newsState.values()) {
+    let dirty = false;
+    for (const [orig, polished] of TITLE_POLISH) {
+      if (st.oTitle.includes(orig) && st.title !== polished) { st.title = polished; dirty = true; }
+    }
+    if (hasTraditional(st.title)) { st.title = toSimplified(st.title); dirty = true; }
+    if (hasTraditional(st.summary)) { st.summary = toSimplified(st.summary); dirty = true; }
+    if (dirty) {
+      t2sFixed++;
+      await env.DB.prepare("UPDATE news SET title = ?, summary = ? WHERE id = ?")
+        .bind(st.title, st.summary, st.id).run();
+    }
+  }
+  if (t2sFixed) fixed.push(`t2s-polish rows=${t2sFixed}`);
 
   /* 剩余量：清洗未跑完 + 仍有可重试的未译展示字段的行 */
   let translationRemaining = 0;

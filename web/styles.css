@@ -8,8 +8,11 @@ html {
   -webkit-text-size-adjust: 100%;
   /* 滚动位置由应用自己管理（同页保持、切页回顶），关掉浏览器滚动锚定防 DOM 替换后被拉回旧位置 */
   overflow-anchor: none;
+  /* 卡片滑动位移不得撑出横向滚动：页面级横向裁剪（clip 不破坏纵向滚动与粘性定位） */
+  overflow-x: hidden;
+  overflow-x: clip;
 }
-body { margin: 0; }
+body { margin: 0; overflow-x: hidden; overflow-x: clip; overscroll-behavior-x: none; }
 h1, h2, h3, h4, p, ul, ol, figure { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
 button { font: inherit; color: inherit; background: transparent; padding: 0; cursor: pointer; }

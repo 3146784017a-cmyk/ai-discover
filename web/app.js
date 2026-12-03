@@ -3034,6 +3034,8 @@ function initSwipe(wrap) {
       if (!container) return;
       container.style.transition = widthTransition;
       container.style.width = `${underW}px`;
+      /* 容器 CSS 默认 opacity:0，必须显式点亮，否则色块整体不可见 */
+      container.style.opacity = ax > 0 ? "1" : "0";
       const btn = container.querySelector(".swipe-under-btn");
       if (btn) {
         btn.style.transition = widthTransition;
@@ -3046,13 +3048,13 @@ function initSwipe(wrap) {
     };
     if (x < 0) {
       apply(under, "[data-swipe-icon]");
-      if (underFav) underFav.style.width = "0px";
+      if (underFav) { underFav.style.width = "0px"; underFav.style.opacity = "0"; }
     } else if (x > 0) {
       apply(underFav, "[data-swipe-fav-icon]");
-      if (under) under.style.width = "0px";
+      if (under) { under.style.width = "0px"; under.style.opacity = "0"; }
     } else {
-      if (under) under.style.width = "0px";
-      if (underFav) underFav.style.width = "0px";
+      if (under) { under.style.width = "0px"; under.style.opacity = "0"; }
+      if (underFav) { underFav.style.width = "0px"; underFav.style.opacity = "0"; }
     }
   }
 
