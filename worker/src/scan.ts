@@ -1953,6 +1953,7 @@ export async function repairStoredData(
   if (reset) {
     await setMeta(env, "repair_attempted", "[]");
     await setMeta(env, "translation_attempts", "{}");
+    await setMeta(env, "translation_done", "[]");
   }
   /* 先合并重复行（含跨语言近重复），后续清洗/翻译只处理保留行 */
   await mergeDuplicateRows(env);
@@ -2182,16 +2183,21 @@ export async function repairStoredData(
     return h.toString(36);
   };
   const tAttempts = JSON.parse((await getMeta(env, "translation_attempts")) ?? "{}") as Record<string, number>;
+  /* 已完成集：译文通过校验即记完成，避免译后仍触发 needsTranslation 启发式的字段无限重译 */
+  const tDone = new Set<string>(JSON.parse((await getMeta(env, "translation_done")) ?? "[]") as string[]);
   interface TJob { key: string; type: "deal" | "news"; id: number; field: string; original: string }
   const tjobs: TJob[] = [];
+  const pushJob = (display: string, job: TJob): void => {
+    if (needsTranslation(display) && !tDone.has(job.key)) tjobs.push(job);
+  };
   for (const st of dealState.values()) {
-    if (needsTranslation(st.title)) tjobs.push({ key: `d${st.id}:title:${hashOf(st.oTitle)}`, type: "deal", id: st.id, field: "title", original: st.oTitle });
-    if (needsTranslation(st.description)) tjobs.push({ key: `d${st.id}:description:${hashOf(st.oDesc)}`, type: "deal", id: st.id, field: "description", original: st.oDesc });
-    if (needsTranslation(st.eligibility)) tjobs.push({ key: `d${st.id}:eligibility:${hashOf(st.oElig)}`, type: "deal", id: st.id, field: "eligibility", original: st.oElig });
+    pushJob(st.title, { key: `d${st.id}:title:${hashOf(st.oTitle)}`, type: "deal", id: st.id, field: "title", original: st.oTitle });
+    pushJob(st.description, { key: `d${st.id}:description:${hashOf(st.oDesc)}`, type: "deal", id: st.id, field: "description", original: st.oDesc });
+    pushJob(st.eligibility, { key: `d${st.id}:eligibility:${hashOf(st.oElig)}`, type: "deal", id: st.id, field: "eligibility", original: st.oElig });
   }
   for (const st of newsState.values()) {
-    if (needsTranslation(st.title)) tjobs.push({ key: `n${st.id}:title:${hashOf(st.oTitle)}`, type: "news", id: st.id, field: "title", original: st.oTitle });
-    if (needsTranslation(st.summary)) tjobs.push({ key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
+    pushJob(st.title, { key: `n${st.id}:title:${hashOf(st.oTitle)}`, type: "news", id: st.id, field: "title", original: st.oTitle });
+    pushJob(st.summary, { key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
   }
   const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 6);
   const capped = runnable.slice(0, 8);
@@ -2204,6 +2210,7 @@ export async function repairStoredData(
       const t = out.texts[k];
       if (t != null) {
         translated++;
+        tDone.add(j.key);
         if (j.type === "deal") {
           const st = dealState.get(j.id)!;
           if (j.field === "title") st.title = t;
@@ -2240,11 +2247,12 @@ export async function repairStoredData(
     fixed.push(`translate-backfill fields=${capped.length} ok=${capped.length - (out.failed ?? 0)}`);
   }
   await setMeta(env, "translation_attempts", JSON.stringify(tAttempts));
+  await setMeta(env, "translation_done", JSON.stringify([...tDone]));
 
   /* 剩余量：清洗未跑完 + 仍有可重试的未译展示字段的行 */
   let translationRemaining = 0;
   const fieldLeft = (display: string, key: string): boolean =>
-    needsTranslation(display) && (tAttempts[key] ?? 0) < 6;
+    needsTranslation(display) && (tAttempts[key] ?? 0) < 6 && !tDone.has(key);
   for (const st of dealState.values()) {
     if (
       fieldLeft(st.title, `d${st.id}:title:${hashOf(st.oTitle)}`) ||
