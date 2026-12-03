@@ -768,6 +768,12 @@ env.DB.prepare(
 VALUES (?,?,?,?,?,?,?,?,?, 'seed',?,?,?)`,
 ).bind(n.vendor_id, n.title, n.summary, n.title, n.summary, n.level, n.source_url, n.source_name, n.event_date, n.dedupe_key, VERIFIED_SEED_MS, VERIFIED_SEED_MS),
 );
+/* 种子新闻摘要被扫描短提取冲空时恢复种子摘要（标题/原文一并恢复） */
+stmts.push(
+env.DB.prepare(
+`UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=? WHERE dedupe_key=? AND length(COALESCE(summary,'')) < 15`,
+).bind(n.title, n.summary, n.title, n.summary, n.dedupe_key),
+);
 }
 await env.DB.batch(stmts);
 }

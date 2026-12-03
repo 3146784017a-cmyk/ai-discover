@@ -1262,6 +1262,10 @@ export async function scanVendor(vendor: VendorDef): Promise<VendorResult> {
   };
   result.deals = dedupe(result.deals);
   result.news = dedupe(result.news);
+  /* 新闻入库门槛：无实质摘要的条目（帮助中心目录/文章列表链接等）不入库；
+     标题命中帮助/目录类垃圾模式直接丢弃（扩源后帮助页只供福利提取） */
+  const NEWS_JUNK_TITLE = /\d+\s*篇文章|帮助中心|首页$|FAQs?$|登入|登录帐户|取消.*订阅|如何获得支持|开始使用|释放笔记|release notes|付款计划|帐户\s*&\s*登录|隐私与数据|订阅计划和收费|桌面应用程序|连接器与集成/i;
+  result.news = result.news.filter((n) => n.summary.trim().length >= 25 && !NEWS_JUNK_TITLE.test(n.title));
   if (vendor.newsFilter) {
     const f = new RegExp(vendor.newsFilter, "i");
     result.news = result.news.filter((n) => f.test(`${n.title} ${n.summary}`));
@@ -1485,8 +1489,8 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
   interface DealEntry { d: DealCand; prev?: ExistingDeal; key: string; nextKey: string; changed: boolean; oTitle: string; oDesc: string; oElig: string }
   const dealEntries: DealEntry[] = deals.map((d) => {
     const oTitle = sanitizeText(d.title);
-    const oDesc = sanitizeText(d.description);
-    const oElig = sanitizeText(d.eligibility);
+    let oDesc = sanitizeText(d.description);
+    let oElig = sanitizeText(d.eligibility);
     const key = dedupeKey(d.vendorId, oTitle);
     const nt = normTitle(stripTitleSuffix(titleCore(oTitle)));
     const host = hostOfUrl(d.sourceUrl);
@@ -1511,6 +1515,13 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
         }
         if (best && bestScore >= 0.25) prev = best;
       }
+    }
+    /* 短提取不覆盖长存量（同新闻守卫）：描述/条件提取过短时保留库里已有文本 */
+    if (prev && oDesc.length < 25 && (prev.original_description || prev.description || "").length >= 25) {
+      oDesc = prev.original_description || prev.description;
+    }
+    if (prev && oElig.length < 10 && (prev.original_eligibility || prev.eligibility || "").length >= 10) {
+      oElig = prev.original_eligibility || prev.eligibility;
     }
     const changed =
       prev != null &&
@@ -1586,7 +1597,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
   interface NewsEntry { n: NewsCand; prev?: ExistingNews; key: string; nextKey: string; changed: boolean; oTitle: string; oSummary: string }
   const newsEntries: NewsEntry[] = news.map((n) => {
     const oTitle = sanitizeText(n.title);
-    const oSummary = sanitizeText(n.summary);
+    let oSummary = sanitizeText(n.summary);
     const key = dedupeKey(n.vendorId, oTitle);
     const nt = normTitle(stripTitleSuffix(titleCore(oTitle)));
     const host = hostOfUrl(n.sourceUrl);
@@ -1594,6 +1605,10 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       newsByKey.get(key) ??
       newsByVendorTitle.get(`${n.vendorId}|${nt}`) ??
       (host ? newsByTitleHost.get(`${nt}|${host}`) : undefined);
+    /* 短提取不覆盖长存量：列表页提取摘要为空/过短时保留库里已有摘要（防种子新闻摘要被冲掉） */
+    if (prev && oSummary.length < 25 && (prev.original_summary || prev.summary || "").length >= 25) {
+      oSummary = prev.original_summary || prev.summary;
+    }
     const changed =
       prev != null &&
       ((prev.original_title || prev.title) !== oTitle || (prev.original_summary || prev.summary) !== oSummary);
@@ -2307,6 +2322,31 @@ export async function repairStoredData(
   }
   /* 先合并重复行（含跨语言近重复），后续清洗/翻译只处理保留行 */
   await mergeDuplicateRows(env);
+
+  /* 新闻垃圾清理：扫描灌入的帮助中心目录/空摘要条目删除（种子行不删，摘要另行恢复） */
+  {
+    const { results: junkNews } = await env.DB.prepare(
+      "SELECT id, title, dedupe_key FROM news_items WHERE length(COALESCE(summary,'')) < 15 AND length(COALESCE(original_summary,'')) < 15",
+    ).all<{ id: number; title: string; dedupe_key: string }>();
+    const JUNK = /\d+\s*篇文章|帮助中心|首页$|FAQs?$|登入|登录帐户|取消.*订阅|如何获得支持|开始使用|释放笔记|release notes|付款计划|帐户\s*&\s*登录|隐私与数据|订阅计划和收费|桌面应用程序|连接器与集成/i;
+    for (const r of junkNews) {
+      if (/^(seed|import):/.test(r.dedupe_key ?? "")) continue;
+      await env.DB.prepare("DELETE FROM news_items WHERE id=?").bind(r.id).run();
+      await env.DB.prepare("DELETE FROM item_states WHERE item_type='news' AND item_id=?").bind(r.id).run();
+      await env.DB.prepare("DELETE FROM favorites WHERE item_type='news' AND item_id=?").bind(r.id).run();
+      fixed.push(`news-junk#${r.id} ${r.title.slice(0, 40)}`);
+    }
+    const { results: junkTitled } = await env.DB.prepare(
+      "SELECT id, title, dedupe_key FROM news_items",
+    ).all<{ id: number; title: string; dedupe_key: string }>();
+    for (const r of junkTitled) {
+      if (/^(seed|import):/.test(r.dedupe_key ?? "") || !JUNK.test(r.title)) continue;
+      await env.DB.prepare("DELETE FROM news_items WHERE id=?").bind(r.id).run();
+      await env.DB.prepare("DELETE FROM item_states WHERE item_type='news' AND item_id=?").bind(r.id).run();
+      await env.DB.prepare("DELETE FROM favorites WHERE item_type='news' AND item_id=?").bind(r.id).run();
+      fixed.push(`news-junk-title#${r.id} ${r.title.slice(0, 40)}`);
+    }
+  }
 
   /* follows 一次性对齐（终验 #24）：旧默认关 8 家厂商使重置日历只显示 20/38 条；
      与空间版全开状态对齐一次（meta 标记防重复覆盖用户后续手动开关） */
