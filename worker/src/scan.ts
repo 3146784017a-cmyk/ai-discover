@@ -351,10 +351,10 @@ async function fetchText(url: string, maxBytes: number = MAX_PAGE_BYTES, ua: str
 /* ---------------- 分类与字段提取 ---------------- */
 
 const DEAL_KW =
-  /(免费|额度|优惠|折扣|限时|赠送|福利|领取|补贴|试用|学生|奖励|首月|低至|credits?\b|free (tier|plan|trial|credits?|access)|discount|promo|giveaway|bonus|student|save \$)/i;
+  /(免费|额度|优惠|折扣|限时|赠送|福利|领取|补贴|试用|学生|奖励|首月|低至|代金券|优惠券|试用券|签到|新人|新客|新用户|半价|买一送一|体验包|教育优惠|学生价|注册.*(送|赠|额度)|credits?\b|free (tier|plan|trial|credits?|access)|discount|promo|giveaway|bonus|student|save \$|sign[- ]?up (bonus|credit))/i;
 /** 页面句子级福利提取的强信号（定价/产品页噪声多，门槛更高） */
 const PROMO_STRONG =
-  /(限时免费|免费额度|免费试用|免费体验|新用户|新客|首月|低至|赠送|补贴|领取|开通即享|免费开通|free credits|free tier|no cost|limited[- ]time|discount|折)/i;
+  /(限时免费|免费额度|免费试用|免费体验|新用户|新客|新人|首月|低至|赠送|补贴|领取|开通即享|免费开通|代金券|优惠券|签到|体验包|半价|买一送一|学生价|教育优惠|限时.*(折|免费|优惠)|free credits|free tier|no cost|limited[- ]time|discount|折)/i;
 const MAJOR_KW =
   /(发布|推出|上线|开源|重大|重磅|launch|introduc|release|announc|unveil|breakthrough|new model|generally available)/i;
 const NOTABLE_KW =
@@ -402,7 +402,9 @@ function extractValueLabel(t: string): string {
     /低至\s*[\d.]+\s*折/,
     /[\d.]+\s*折/,
     /[\d.]+\s*元\s*(?:代金券|优惠券|试用券)/,
-    /(限时免费|免费额度|免费试用|新用户免费|免费体验|每日免费额度|免费层)/,
+    /\d[\d,]*\s*(?:积分|credits?)\s*(?:\/|每)?\s*(?:天|日|月)/i,
+    /(?:最高|至高)\s*\$?\s?\d[\d,]*(?:\.\d+)?\s*(?:万|亿)?\s*(?:元|美元|credits?|额度)?/i,
+    /(限时免费|免费额度|免费试用|新用户免费|免费体验|每日免费额度|免费层|新人包|体验包|代金券)/,
     /(每周用量|weekly (computer )?usage|weekly allowance)/i,
     /(订阅包含|now includes|included in)/i,
   ];
@@ -1390,6 +1392,27 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
   const dealByKey = new Map<string, ExistingDeal>();
   const dealByVendorTitle = new Map<string, ExistingDeal>();
   const dealByTitleHost = new Map<string, ExistingDeal>();
+  /* 同来源页兜底匹配（第二阶段）：导入卡标题是人工策展句、扫描候选是页面原句，
+     标题口径对不上时，用「同厂商+同来源URL+价值标签或标题词重合」认回同一张卡，
+     避免扫描在导入卡旁再插一张重复卡。 */
+  const normSourceUrl = (u: string): string => {
+    try {
+      const p = new URL(u);
+      const host = p.hostname.toLowerCase().replace(/^www\./, "");
+      const path = p.pathname.replace(/\/+$/, "");
+      return host + path;
+    } catch {
+      return "";
+    }
+  };
+  const titleTokens = (t: string): Set<string> => {
+    const s = new Set<string>();
+    for (const w of t.toLowerCase().split(/[^a-z0-9]+/)) if (w.length >= 3) s.add(w);
+    const cjk = t.replace(/[^\u4e00-\u9fff]/g, "");
+    for (let i = 0; i + 1 < cjk.length; i++) s.add(cjk.slice(i, i + 2));
+    return s;
+  };
+  const dealByVendorSource = new Map<string, ExistingDeal[]>();
   if (deals.length) {
     const { results: rows } = await env.DB.prepare(
       "SELECT id, vendor_id, title, description, eligibility, value_label, deadline_ms, dedupe_key, source_url, original_title, original_description, original_eligibility FROM deals",
@@ -1403,6 +1426,11 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
         dealByVendorTitle.set(`${r.vendor_id}|${nt}`, r);
         const host = hostOfUrl(r.source_url);
         if (host) dealByTitleHost.set(`${nt}|${host}`, r);
+      }
+      const nsu = normSourceUrl(r.source_url);
+      if (nsu) {
+        const k = `${r.vendor_id}|${nsu}`;
+        dealByVendorSource.set(k, [...(dealByVendorSource.get(k) ?? []), r]);
       }
     }
   }
@@ -1435,10 +1463,28 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     const key = dedupeKey(d.vendorId, oTitle);
     const nt = normTitle(stripTitleSuffix(titleCore(oTitle)));
     const host = hostOfUrl(d.sourceUrl);
-    const prev =
+    let prev =
       dealByKey.get(key) ??
       dealByVendorTitle.get(`${d.vendorId}|${nt}`) ??
       (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined);
+    if (!prev) {
+      const nsu = normSourceUrl(d.sourceUrl);
+      const sameSource = nsu ? dealByVendorSource.get(`${d.vendorId}|${nsu}`) ?? [] : [];
+      if (sameSource.length) {
+        const candTokens = titleTokens(oTitle);
+        let best: ExistingDeal | undefined;
+        let bestScore = 0;
+        for (const r of sameSource) {
+          const valueHit = d.valueLabel !== "" && r.value_label !== "" && d.valueLabel.replace(/\s/g, "") === r.value_label.replace(/\s/g, "");
+          const rt = titleTokens(r.original_title || r.title);
+          const inter = [...candTokens].filter((x) => rt.has(x)).length;
+          const union = new Set([...candTokens, ...rt]).size || 1;
+          const score = valueHit ? 1 : inter / union;
+          if (score > bestScore) { bestScore = score; best = r; }
+        }
+        if (best && bestScore >= 0.25) prev = best;
+      }
+    }
     const changed =
       prev != null &&
       ((prev.original_title || prev.title) !== oTitle ||
@@ -1447,7 +1493,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
         prev.deadline_ms !== d.deadlineMs);
     const keyOwner = dealByKey.get(key);
     /* 种子行保留 seed: key：改写会让 seedData 在冷启动时误判缺失而重复插入（Copilot 学生卡复活） */
-    const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
+    const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") || prev.dedupe_key.startsWith("import:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
     return { d, prev, key, nextKey, changed, oTitle, oDesc, oElig };
   });
   const dealDisplays = (
@@ -1519,7 +1565,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       ((prev.original_title || prev.title) !== oTitle || (prev.original_summary || prev.summary) !== oSummary);
     const keyOwner = newsByKey.get(key);
     /* 种子行保留 seed: key：改写会让 seedData 在冷启动时误判缺失而重复插入（Copilot 学生卡复活） */
-    const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
+    const nextKey = prev ? (prev.dedupe_key.startsWith("seed:") || prev.dedupe_key.startsWith("import:") ? prev.dedupe_key : !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
     return { n, prev, key, nextKey, changed, oTitle, oSummary };
   });
   const newsDisplays = (

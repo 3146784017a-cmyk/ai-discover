@@ -53,6 +53,14 @@ export const VENDORS: VendorDef[] = [
         note: "Codex 定价页：用量额度与 credits 说明",
         resetProduct: "Codex 用量额度",
       },
+      { url: "https://openai.com/api/pricing", kind: "promo", note: "API 定价页：免费额度与数据共享 tokens 说明" },
+      {
+        url: "https://help.openai.com/en/collections/3742473-chatgpt",
+        kind: "listing",
+        note: "帮助中心 ChatGPT 文章集：学生额度/业务促销/研究者计划在此发布",
+        paths: ["^/en/articles/"],
+        promo: true,
+      },
     ],
   },
   {
@@ -69,6 +77,7 @@ export const VENDORS: VendorDef[] = [
         note: "Gemini API 速率限制官方文档",
         resetProduct: "Gemini API 速率限制",
       },
+      { url: "https://one.google.com/ai-student", kind: "promo", note: "Google AI 学生计划官方页：免费一年" },
     ],
   },
   {
@@ -90,6 +99,14 @@ export const VENDORS: VendorDef[] = [
         note: "Claude API 速率限制官方文档",
         resetProduct: "Claude API 速率限制",
       },
+      { url: "https://claude.com/pricing?country=US", kind: "promo", note: "Claude 定价页：计划额度与促销" },
+      {
+        url: "https://support.claude.com/en/",
+        kind: "listing",
+        note: "Claude 官方支持中心：促销额度文章（如 Duet）在此发布",
+        paths: ["^/en/articles/"],
+        promo: true,
+      },
     ],
   },
   {
@@ -100,6 +117,18 @@ export const VENDORS: VendorDef[] = [
     claimHosts: ["microsoft.com"],
     sources: [
       { url: "https://www.microsoft.com/en-us/microsoft-365/blog/feed/", kind: "rss", note: "Microsoft 365 官方博客 RSS（Copilot 相关）" },
+      {
+        url: "https://www.microsoft.com/en-us/microsoft-365/buy/compare-all-microsoft-365-products",
+        kind: "promo",
+        note: "Microsoft 365 购买比较页：首期折扣与免费试用",
+      },
+      {
+        url: "https://techcommunity.microsoft.com/category/microsoft365copilot/blog/microsoft365copilotblog",
+        kind: "listing",
+        note: "Microsoft Tech Community Copilot 博客：席位试用与促销活动",
+        paths: ["/blog/"],
+        promo: true,
+      },
     ],
   },
   {
@@ -121,6 +150,7 @@ export const VENDORS: VendorDef[] = [
         note: "定价页：计划用量说明",
         resetProduct: "Cursor 计划用量",
       },
+      { url: "https://cursor.com/campus-leads", kind: "promo", note: "Campus Leads 学生计划页：入选送 Ultra" },
     ],
   },
   {
@@ -138,6 +168,11 @@ export const VENDORS: VendorDef[] = [
         note: "Copilot 计划官方文档：免费计划额度（每月补全次数）",
         resetProduct: "Copilot 免费计划",
       },
+      {
+        url: "https://docs.github.com/en/copilot/about-github-copilot/subscription-plans-for-github-copilot",
+        kind: "promo",
+        note: "Copilot 订阅计划文档：Free/Student 额度与付费计划折扣",
+      },
     ],
   },
   {
@@ -153,6 +188,18 @@ export const VENDORS: VendorDef[] = [
         note: "官方博客列表页",
         paths: ["^/hub/blog/"],
       },
+      {
+        url: "https://docs.perplexity.ai/docs/getting-started/pricing",
+        kind: "promo",
+        note: "API 定价文档：限时 $0 计费与注册额度",
+      },
+      {
+        url: "https://www.perplexity.ai/help-center",
+        kind: "listing",
+        note: "官方帮助中心：教育计划与硬件促销文章",
+        paths: ["/help-center/"],
+        promo: true,
+      },
     ],
   },
   {
@@ -160,7 +207,7 @@ export const VENDORS: VendorDef[] = [
     name: "Kimi / Moonshot",
     brandColor: "#000000",
     homepage: "https://www.kimi.com",
-    claimHosts: ["kimi.com", "moonshot.cn"],
+    claimHosts: ["kimi.com", "moonshot.cn", "kimi.ai"],
     sources: [
       {
         url: "https://www.kimi.com/blog",
@@ -173,6 +220,14 @@ export const VENDORS: VendorDef[] = [
         kind: "promo",
         note: "Moonshot 开放平台定价页（限时免费接口等）",
       },
+      {
+        url: "https://www.kimi.com/news",
+        kind: "listing",
+        note: "Kimi 官方新闻页：科研计划等活动发布",
+        paths: ["/news/"],
+        promo: true,
+      },
+      { url: "https://www.kimi.com/en/help/kimi-api/api-free-trial", kind: "promo", note: "Kimi API 免费试用官方说明" },
     ],
   },
   {
@@ -183,6 +238,7 @@ export const VENDORS: VendorDef[] = [
     claimHosts: ["deepseek.com"],
     sources: [
       { url: "https://api-docs.deepseek.com/updates/", kind: "changelog", note: "API 更新日志（按日期条目）" },
+      { url: "https://api-docs.deepseek.com/zh-cn/updates/", kind: "changelog", note: "API 更新日志中文版（语音/搜索计费变更）" },
       {
         url: "https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
         kind: "promo",
@@ -202,7 +258,7 @@ export const VENDORS: VendorDef[] = [
     name: "豆包 / 字节跳动",
     brandColor: "#325ae4",
     homepage: "https://www.volcengine.com",
-    claimHosts: ["volcengine.com"],
+    claimHosts: ["volcengine.com", "doubao.com"],
     sources: [
       {
         url: "https://www.volcengine.com/",
@@ -211,6 +267,8 @@ export const VENDORS: VendorDef[] = [
         paths: ["/activity/"],
         promo: true,
       },
+      { url: "https://www.volcengine.com/activity/agentplan", kind: "promo", note: "方舟 Agent Plan 活动页：首月特价" },
+      { url: "https://docs.volcengine.com/docs/arkclaw/limited-timetokeneventpurchasearkclawandreceivea50mmonthtokenexperiencepackage?lang=en", kind: "promo", note: "ArkClaw 限时试用 Tokens 官方文档" },
     ],
   },
   {
@@ -226,6 +284,8 @@ export const VENDORS: VendorDef[] = [
         note: "阿里云百炼产品页：新客折扣与新用户免费额度（带截止日期）",
         resetProduct: "百炼新用户免费额度",
       },
+      { url: "https://www.aliyun.com/benefit/scene/tokenplan", kind: "promo", note: "百炼 Token Plan 新客活动页：折扣与夜间优惠" },
+      { url: "https://university.aliyun.com/", kind: "promo", note: "阿里云高校计划：学生券" },
     ],
   },
   {
@@ -246,6 +306,7 @@ export const VENDORS: VendorDef[] = [
         note: "开放文档首页：新模型条目",
         paths: ["/cn/guide/models/"],
       },
+      { url: "https://open.bigmodel.cn/pricing", kind: "promo", note: "智谱开放平台定价页：Coding Plan 折扣与补贴" },
     ],
   },
   {
@@ -253,7 +314,7 @@ export const VENDORS: VendorDef[] = [
     name: "MiniMax",
     brandColor: "#16161a",
     homepage: "https://www.minimaxi.com",
-    claimHosts: ["minimaxi.com", "minimax.cn"],
+    claimHosts: ["minimaxi.com", "minimax.cn", "minimax.io", "hailuoai.video"],
     sources: [
       {
         url: "https://www.minimaxi.com/",
@@ -261,6 +322,8 @@ export const VENDORS: VendorDef[] = [
         note: "官网博客/新闻列表",
         paths: ["^/(blog|news)/"],
       },
+      { url: "https://www.minimaxi.com/price", kind: "promo", note: "MiniMax 定价页：模型限时折扣" },
+      { url: "https://code.minimax.io/docs/code/account/usage", kind: "promo", note: "MiniMax Code 用量文档：签到积分与免费层" },
     ],
   },
   {
@@ -275,6 +338,7 @@ export const VENDORS: VendorDef[] = [
         kind: "promo",
         note: "百度千帆大模型平台产品页（官网 yiyan.baidu.com 为 JS 空壳，改用千帆官方页）",
       },
+      { url: "https://cloud.baidu.com/doc/qianfan/s/Imi2rpirg", kind: "promo", note: "千帆新用户免费额度官方文档：17 款模型各 100 万 Tokens" },
     ],
   },
   {
@@ -282,13 +346,21 @@ export const VENDORS: VendorDef[] = [
     name: "腾讯混元",
     brandColor: "#0052d9",
     homepage: "https://hunyuan.tencent.com",
-    claimHosts: ["tencent.com"],
+    claimHosts: ["tencent.com", "tencentcloud.com"],
     sources: [
       {
         url: "https://cloud.tencent.com/product/hunyuan",
         kind: "listing",
         note: "腾讯云混元产品页：新模型卡片 + 页面句子（官网为 JS 空壳，改用腾讯云官方页）",
         paths: ["tokenhub/models/detail"],
+        promo: true,
+      },
+      { url: "https://www.tencentcloud.com/document/product/1300/80423", kind: "promo", note: "TokenHub 新人免费体验包官方文档" },
+      {
+        url: "https://cloud.tencent.com/act",
+        kind: "listing",
+        note: "腾讯云活动中心：新人包与限免活动",
+        paths: ["/act/"],
         promo: true,
       },
     ],
@@ -306,6 +378,7 @@ export const VENDORS: VendorDef[] = [
         note: "官方新闻列表页（页面大，截断解析）",
         paths: ["^/news/"],
       },
+      { url: "https://mistral.ai/pricing", kind: "promo", note: "Mistral 定价页：免费版与教育价" },
     ],
   },
   {
@@ -341,6 +414,7 @@ export const VENDORS: VendorDef[] = [
         kind: "changelog",
         note: "xAI 官方文档发布说明（x.ai 主站对抓取返回 403，改用官方文档站）",
       },
+      { url: "https://docs.x.ai/developers/pricing", kind: "promo", note: "xAI API 定价文档：Batch 折扣" },
     ],
   },
 
@@ -350,7 +424,15 @@ export const VENDORS: VendorDef[] = [
     brandColor: "#5b21b6",
     homepage: "https://www.harness.io",
     claimHosts: ["harness.io"],
-    sources: [],
+    sources: [
+      { url: "https://www.harness.io/pricing", kind: "promo", note: "Harness 定价页：Free 计划每月 Units" },
+      {
+        url: "https://www.harness.io/blog",
+        kind: "listing",
+        note: "Harness 官方博客",
+        paths: ["^/blog/"],
+      },
+    ],
   },
   {
     id: "other",

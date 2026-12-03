@@ -32,6 +32,7 @@ SELF_ORIGIN,
 startScan,
 type Env,
 } from "./scan";
+import { IMPORTED_DEALS } from "./imported-deals";
 import { VENDORS} from "./sources";
 
 /* ---------------- Schema（新版，与 db/schema.sql 一致） ---------------- */
@@ -735,14 +736,14 @@ source_name: "MarkTechPost",
 
 async function seedData(env: Env): Promise<void> {
 const stmts: D1PreparedStatement[] = [];
-for (const d of SEED_DEALS) {
+for (const d of [...SEED_DEALS, ...IMPORTED_DEALS]) {
 stmts.push(
 env.DB.prepare(
-`INSERT OR IGNORE INTO deals (vendor_id, title, kind, description, value_label, eligibility, original_title, original_description, original_eligibility, claim_url, source_url, source_name, points, origin, dedupe_key, discovered_at, verified_at, updated_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'seed',?,?,?,?)`,
+`INSERT OR IGNORE INTO deals (vendor_id, title, kind, description, value_label, eligibility, original_title, original_description, original_eligibility, claim_url, source_url, source_name, deadline_ms, points, origin, dedupe_key, discovered_at, verified_at, updated_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'seed',?,?,?,?)`,
 ).bind(
 d.vendor_id, d.title, d.kind, d.description, d.value_label, d.eligibility, d.title, d.description, d.eligibility,
-d.claim_url, d.source_url, d.source_name, d.points, d.dedupe_key,
+d.claim_url, d.source_url, d.source_name, "deadline_ms" in d ? d.deadline_ms : null, d.points, d.dedupe_key,
 VERIFIED_SEED_MS, VERIFIED_SEED_MS, VERIFIED_SEED_MS,
 ),
 );
