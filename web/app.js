@@ -128,20 +128,20 @@ const VENDOR_LABELS = {
 };
 
 const VENDOR_THEMES = {
-  openai: { key: "openai", dark: true, deep: true, bg: "linear-gradient(150deg, #060607 0%, #121216 55%, #1c1c22 100%)", glow: "#43434e", glow2: "#26262e", accent: "#c9c9d4", badgeBg: "rgba(255,255,255,0.16)", badgeBorder: "rgba(255,255,255,0.40)", solid: "#000000", onSolid: "#ffffff" },
-  google: { key: "google", dark: true, bg: "linear-gradient(138deg, #081f52 0%, #123a8f 52%, #1a56db 100%)", glow: "#4285f4", glow2: "#32ade6", accent: "#9cc2ff", badgeBg: "rgba(66,133,244,0.32)", badgeBorder: "rgba(156,194,255,0.65)", solid: "#1a56db", onSolid: "#ffffff" },
-  anthropic: { key: "anthropic", dark: true, bg: "linear-gradient(138deg, #2e130a 0%, #6e2f16 52%, #a05224 100%)", glow: "#d97757", glow2: "#ffb340", accent: "#ffb38a", badgeBg: "rgba(217,119,87,0.30)", badgeBorder: "rgba(255,179,138,0.62)", solid: "#d97757", onSolid: "#1d1d1f" },
+  openai: { key: "openai", dark: true, deep: true, bg: "linear-gradient(150deg, #070708 0%, #0e0e12 55%, #141319 100%)", glow: "#43434e", glow2: "#26262e", accent: "#c9c9d4", badgeBg: "rgba(255,255,255,0.16)", badgeBorder: "rgba(255,255,255,0.40)", solid: "#000000", onSolid: "#ffffff" },
+  google: { key: "google", dark: true, bg: "linear-gradient(138deg, #081f52 0%, #113788 52%, #1b4eb7 100%)", glow: "#4285f4", glow2: "#32ade6", accent: "#9cc2ff", badgeBg: "rgba(66,133,244,0.32)", badgeBorder: "rgba(156,194,255,0.65)", solid: "#1a56db", onSolid: "#ffffff" },
+  anthropic: { key: "anthropic", dark: true, bg: "linear-gradient(150deg, #53220f 0%, #763519 55%, #813c1b 100%)", glow: "#d97757", glow2: "#ffb340", accent: "#ffb38a", badgeBg: "rgba(217,119,87,0.30)", badgeBorder: "rgba(255,179,138,0.62)", solid: "#d97757", onSolid: "#1d1d1f" },
   microsoft: { key: "microsoft", dark: false, bg: "linear-gradient(150deg, #ffffff 0%, #eef3fa 60%, #e0eaf8 100%)", glow: "#00a4ef", glow2: "#7fba00", accent: "#0067b8", badgeBg: "#0067b8", badgeBorder: "#0067b8", solid: "#ffffff", onSolid: "#1d1d1f" },
   cursor: { key: "cursor", dark: true, deep: true, bg: "linear-gradient(150deg, #0a0a0c 0%, #17171c 55%, #232329 100%)", glow: "#5e5ce6", glow2: "#3a3a44", accent: "#b9b9ff", badgeBg: "rgba(94,92,230,0.30)", badgeBorder: "rgba(185,185,255,0.55)", solid: "#17171c", onSolid: "#ffffff" },
   github: { key: "github", dark: true, bg: "linear-gradient(150deg, #0d1117 0%, #1c2128 55%, #2d333b 100%)", glow: "#57606a", glow2: "#24292f", accent: "#9ecbff", badgeBg: "rgba(255,255,255,0.14)", badgeBorder: "rgba(255,255,255,0.35)", solid: "#24292f", onSolid: "#ffffff" },
-  moonshot: { key: "moonshot", dark: true, deep: true, bg: "linear-gradient(150deg, #050506 0%, #101014 55%, #181820 100%)", glow: "#4d6fff", glow2: "#23232e", accent: "#9db4ff", badgeBg: "rgba(77,111,255,0.28)", badgeBorder: "rgba(157,180,255,0.55)", solid: "#000000", onSolid: "#ffffff" },
-  deepseek: { key: "deepseek", dark: true, bg: "linear-gradient(138deg, #060f33 0%, #12275e 52%, #2b4acb 100%)", glow: "#4d6bfe", glow2: "#32ade6", accent: "#a3b8ff", badgeBg: "rgba(77,107,254,0.30)", badgeBorder: "rgba(163,184,255,0.60)", solid: "#2b4acb", onSolid: "#ffffff" },
-  doubao: { key: "doubao", dark: true, bg: "linear-gradient(138deg, #101a4e 0%, #25377f 52%, #325ae4 100%)", glow: "#325ae4", glow2: "#7c5cff", accent: "#aebfff", badgeBg: "rgba(50,90,228,0.32)", badgeBorder: "rgba(174,191,255,0.60)", solid: "#325ae4", onSolid: "#ffffff" },
+  moonshot: { key: "moonshot", dark: true, deep: true, bg: "linear-gradient(150deg, #070708 0%, #0e0e12 55%, #141319 100%)", glow: "#4d6fff", glow2: "#23232e", accent: "#9db4ff", badgeBg: "rgba(77,111,255,0.28)", badgeBorder: "rgba(157,180,255,0.55)", solid: "#000000", onSolid: "#ffffff" },
+  deepseek: { key: "deepseek", dark: true, bg: "linear-gradient(138deg, #081233 0%, #14296b 52%, #2b4acb 100%)", glow: "#4d6bfe", glow2: "#32ade6", accent: "#a3b8ff", badgeBg: "rgba(77,107,254,0.30)", badgeBorder: "rgba(163,184,255,0.60)", solid: "#2b4acb", onSolid: "#ffffff" },
+  doubao: { key: "doubao", dark: true, bg: "linear-gradient(138deg, #141a4e 0%, #302f68 52%, #325ae4 100%)", glow: "#325ae4", glow2: "#7c5cff", accent: "#aebfff", badgeBg: "rgba(50,90,228,0.32)", badgeBorder: "rgba(174,191,255,0.60)", solid: "#325ae4", onSolid: "#ffffff" },
   qwen: { key: "qwen", dark: true, bg: "linear-gradient(138deg, #1d0b3d 0%, #3d1470 52%, #6c3ce9 100%)", glow: "#8b5cf6", glow2: "#bf5af2", accent: "#cdb2ff", badgeBg: "rgba(108,60,233,0.32)", badgeBorder: "rgba(205,178,255,0.60)", solid: "#6c3ce9", onSolid: "#ffffff" },
-  zhipu: { key: "zhipu", dark: true, bg: "linear-gradient(138deg, #071638 0%, #14306e 52%, #3859ff 100%)", glow: "#3859ff", glow2: "#32ade6", accent: "#a8c0ff", badgeBg: "rgba(56,89,255,0.30)", badgeBorder: "rgba(168,192,255,0.60)", solid: "#3859ff", onSolid: "#ffffff" },
+  zhipu: { key: "zhipu", dark: true, bg: "linear-gradient(138deg, #0b2050 0%, #113788 52%, #1b4eb7 100%)", glow: "#3859ff", glow2: "#32ade6", accent: "#a8c0ff", badgeBg: "rgba(56,89,255,0.30)", badgeBorder: "rgba(168,192,255,0.60)", solid: "#3859ff", onSolid: "#ffffff" },
   minimax: { key: "minimax", dark: true, deep: true, bg: "linear-gradient(150deg, #0a0a0c 0%, #16161a 55%, #1f1f24 100%)", glow: "#f23f42", glow2: "#3a3a44", accent: "#ff9d97", badgeBg: "rgba(242,63,66,0.26)", badgeBorder: "rgba(255,157,151,0.55)", solid: "#16161a", onSolid: "#ffffff" },
-  baidu: { key: "baidu", dark: true, bg: "linear-gradient(138deg, #071f4d 0%, #0f3a8a 52%, #306eff 100%)", glow: "#306eff", glow2: "#32ade6", accent: "#a8c8ff", badgeBg: "rgba(48,110,255,0.30)", badgeBorder: "rgba(168,200,255,0.60)", solid: "#306eff", onSolid: "#ffffff" },
-  tencent: { key: "tencent", dark: true, bg: "linear-gradient(138deg, #041f4d 0%, #063a8f 52%, #0052d9 100%)", glow: "#0052d9", glow2: "#00a4ef", accent: "#9cc8ff", badgeBg: "rgba(0,82,217,0.32)", badgeBorder: "rgba(156,200,255,0.60)", solid: "#0052d9", onSolid: "#ffffff" },
+  baidu: { key: "baidu", dark: true, bg: "linear-gradient(138deg, #081f4d 0%, #113788 52%, #306eff 100%)", glow: "#306eff", glow2: "#32ade6", accent: "#a8c8ff", badgeBg: "rgba(48,110,255,0.30)", badgeBorder: "rgba(168,200,255,0.60)", solid: "#306eff", onSolid: "#ffffff" },
+  tencent: { key: "tencent", dark: true, bg: "linear-gradient(138deg, #041f4d 0%, #0e3078 52%, #0052d9 100%)", glow: "#0052d9", glow2: "#00a4ef", accent: "#9cc8ff", badgeBg: "rgba(0,82,217,0.32)", badgeBorder: "rgba(156,200,255,0.60)", solid: "#0052d9", onSolid: "#ffffff" },
   mistral: { key: "mistral", dark: true, bg: "linear-gradient(138deg, #331a00 0%, #7a3c00 52%, #e85d00 100%)", glow: "#ff7000", glow2: "#ffb340", accent: "#ffc46b", badgeBg: "rgba(255,112,0,0.30)", badgeBorder: "rgba(255,196,107,0.62)", solid: "#ff7000", onSolid: "#1d1d1f" },
   harness: { key: "harness", dark: true, bg: "linear-gradient(138deg, #170a33 0%, #2c1160 52%, #5b21b6 100%)", glow: "#7c3aed", glow2: "#4c1d95", accent: "#c4a5ff", badgeBg: "rgba(124,58,237,0.30)", badgeBorder: "rgba(196,165,255,0.58)", solid: "#5b21b6", onSolid: "#ffffff" },
   xai: { key: "xai", dark: true, bg: "linear-gradient(150deg, #050506 0%, #101013 55%, #1a1a1f 100%)", glow: "#3f3f46", glow2: "#26262b", accent: "#d4d4d8", badgeBg: "rgba(255,255,255,0.15)", badgeBorder: "rgba(255,255,255,0.38)", solid: "#000000", onSolid: "#ffffff" },
@@ -1461,7 +1461,7 @@ function chipsHtml() {
 function featuredCardHtml(deal) {
   const theme = dealTheme(deal);
   const brand = dealBrand(deal);
-  const dk = true;
+  const dk = theme.dark;
   const remain = deal.expires_at != null ? deal.expires_at - state.now : null;
   const claimed = deal.state === "claimed";
   const urgent = remain != null && remain > 0 && remain <= 3 * 86400e3;
@@ -1483,7 +1483,7 @@ function featuredCardHtml(deal) {
   }
   fBtns.push(`<button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="deal" data-id="${deal.id}" aria-label="问 AI 分析今日精选：${esc(deal.title)}">问 AI</button>`);
   const fReadBtn = !claimed ? `<button type="button" class="${bHC} pill-read" data-action="featured-state" data-id="${deal.id}" data-next="read" aria-label="标记已读（看过但不领）：${esc(deal.title)}">已读</button>` : "";
-  return `<article class="editorial-card featured-card" data-featured-card="${deal.id}" data-open="deal" data-id="${deal.id}" style="background:linear-gradient(160deg, #17181c 0%, #0a0a0c 55%, #101014 100%);cursor:pointer" aria-label="今日精选：${esc(deal.title)}">
+  return `<article class="editorial-card featured-card" data-featured-card="${deal.id}" data-open="deal" data-id="${deal.id}" style="background:${esc(theme.bg)};cursor:pointer" aria-label="今日精选：${esc(deal.title)}">
     <div class="featured-art" data-depth="0.6" aria-hidden="true">
       <span class="glow" style="width:190px;height:190px;right:-30px;top:-80px;background:${esc(theme.glow)};opacity:0.55"></span>
       <span class="glow" style="width:130px;height:130px;left:30%;bottom:-80px;background:${esc(theme.glow2)};opacity:0.34;animation-delay:1.4s"></span>
@@ -2221,7 +2221,6 @@ function sheetDealHtml(deal) {
   } else if (expired) {
     sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="cleared" aria-label="清除这条已过期福利：${esc(deal.title)}">清除这条</button>`);
   } else {
-    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="dismissed" aria-label="忽略这条福利：${esc(deal.title)}">忽略</button>`);
     sheetBtns.push(`<button type="button" class="${pN} pill-claimed" data-action="sheet-deal-state" data-id="${deal.id}" data-next="claimed" aria-label="标记已领取：${esc(deal.title)}"><span class="pill-check">✓</span>已领取</button>`);
     sheetBtns.push(deal.state === "snoozed"
       ? `<button type="button" class="${pN}" data-action="sheet-deal-state" data-id="${deal.id}" data-next="pending" aria-label="恢复为待领取：${esc(deal.title)}">恢复待领取</button>`
@@ -2278,7 +2277,6 @@ function sheetNewsHtml(item) {
   if (isRead || isDismissed) {
     sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-news-state" data-id="${item.id}" data-next="pending" aria-label="恢复为未读：${esc(item.title)}">恢复未读</button>`);
   } else {
-    sheetBtns.push(`<button type="button" class="${pN}" data-action="sheet-news-state" data-id="${item.id}" data-next="dismissed" aria-label="忽略这条大事：${esc(item.title)}">忽略</button>`);
   }
   sheetBtns.push(`<button type="button" class="btn-pill pill-ask" data-action="ask" data-kind="news" data-id="${item.id}" aria-label="问 AI 分析这条大事：${esc(item.title)}">问 AI</button>`);
   sheetBtns.push(`<button type="button" class="btn-pill pill-fav${item.favorite ? " is-on" : ""}" data-action="favorite" data-kind="news" data-id="${item.id}" aria-label="${item.favorite ? "取消收藏" : "收藏"}这条大事：${esc(item.title)}" aria-pressed="${!!item.favorite}">☆ ${item.favorite ? "已收藏" : "收藏"}</button>`);
