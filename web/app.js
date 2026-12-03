@@ -1776,8 +1776,12 @@ function resetBrand(reset) {
     : base;
 }
 
-/* 重置周期徽章：同名多行（同服务不同周期/计划）靠它一眼区分（终验 #4） */
-function resetCycleLabel(cycle) {
+/* 重置周期徽章：同名多行（同服务不同周期/计划）靠它一眼区分（终验 #4）。
+   ChatGPT/Codex 同名对须可区分：共享池 key 显示「共享额度池」，
+   5 小时窗口 key 显示「滚动 5 小时」（复验第二轮） */
+function resetCycleLabel(reset) {
+  const cycle = reset.cycle;
+  if (/shared/.test(reset.key || "")) return "共享额度池";
   return cycle === "daily"
     ? "每日重置"
     : cycle === "weekly"
@@ -1789,6 +1793,14 @@ function resetCycleLabel(cycle) {
           : cycle === "one_time"
             ? "一次性额度"
             : "滚动窗口";
+}
+
+/* 无固定钟点的右上徽章：按规则语义区分，同名对不许同文案 */
+function resetNoClockLabel(reset) {
+  if (reset.cycle === "one_time") return "一次性额度 · 不重置";
+  if (/shared/.test(reset.key || "")) return "共享额度池 · 无固定钟点";
+  if (reset.cycle === "rolling_5h") return "滚动 5 小时窗口 · 无固定钟点";
+  return "滚动窗口 · 无固定钟点";
 }
 
 function resetCardHtml(reset) {
@@ -1811,7 +1823,7 @@ function resetCardHtml(reset) {
           <p class="reset-count-date text-[11px] tx-faint">${fmtDateTime(next)}</p>
           ${near ? `<span class="mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold" style="background:rgba(255,149,0,0.18);color:#b64400">即将重置</span>` : ""}
         </div>`
-      : `<span class="glass-chip shrink-0" style="color:var(--dim)">${reset.cycle === "one_time" ? "一次性额度 · 不重置" : "滚动窗口 · 无固定钟点"}</span>`;
+      : `<span class="glass-chip shrink-0" style="color:var(--dim)">${resetNoClockLabel(reset)}</span>`;
   return `<article class="apple-card reset-card p-5${open ? " is-open" : ""}" data-reset-card="${esc(reset.key)}" style="background:linear-gradient(135deg, ${esc(brand.accent)}40 0%, ${esc(brand.accent)}1f 44%, rgba(255,255,255,0.22) 100%);--vaccA:${esc(brand.accent)}59;--vaccB:${esc(brand.accent)}2e${subscribed ? ";box-shadow:0 0 0 2px var(--accent), 0 10px 30px rgba(0,0,0,0.05)" : ""}">
     <span class="brand-band" style="background:linear-gradient(90deg, ${esc(brand.accent)}, transparent 78%)" aria-hidden="true"></span>
     <span aria-hidden="true" style="position:absolute;left:0;top:0;bottom:0;width:4px;background:linear-gradient(180deg, ${esc(brand.accent)}, ${esc(brand.accent)}59);z-index:2"></span>
@@ -1820,7 +1832,7 @@ function resetCardHtml(reset) {
         ${vendorBlock(brand, 42)}
         <div class="min-w-0">
           <p class="caption font-medium">${esc(resetVendorLabel(reset))}</p>
-          <h3 class="card-title mt-0.5 tx-text">${esc(reset.service)}${reset.plan && reset.plan !== reset.service ? `<span class="ml-2 text-sm font-medium tx-dim">${esc(reset.plan)}</span>` : ""}<span class="reset-cycle-chip">${esc(resetCycleLabel(reset.cycle))}</span></h3>
+          <h3 class="card-title mt-0.5 tx-text">${esc(reset.service)}${reset.plan && reset.plan !== reset.service ? `<span class="ml-2 text-sm font-medium tx-dim">${esc(reset.plan)}</span>` : ""}<span class="reset-cycle-chip">${esc(resetCycleLabel(reset))}</span></h3>
         </div>
       </div>
       ${rightTop}
@@ -2392,8 +2404,10 @@ function renderTabContent() {
     if (rz) rz.querySelectorAll(".stagger").forEach((el) => el.classList.add("stagger-static"));
   }
   suppressRemindersReplay(d);
-  initCarousel();
-  bindSwipes();
+  /* 后置初始化异常不得中断调用方的动画流程（复验第二轮：折叠展开曾因
+     渲染后步骤异常而整段跳过高度动画、瞬时切换） */
+  try { initCarousel(); } catch (err) { console.warn("initCarousel failed", err); }
+  try { bindSwipes(); } catch (err) { console.warn("bindSwipes failed", err); }
   lastSignature = sig;
 }
 
@@ -3131,24 +3145,36 @@ function initSwipe(wrap) {
     dr.samples.push({ x, t: tNow });
     while (dr.samples.length > 2 && tNow - dr.samples[0].t > 120) dr.samples.shift();
   });
-  const end = () => {
+  const end = (e) => {
     const dr = inst.drag;
     if (!dr) return;
     inst.drag = null;
     if (dr.locked) {
       inst.suppress = true;
-      /* 吸附判定：位移投影 = 当前位移 + 速度×140ms；投影越过阈值即吸附。
-         慢速拖过 40% 直接吸附；短距带速度的甩动也吸附；往回拖则顺势关闭 */
-      let v = 0;
+      /* 吸附判定（复验第二轮）：位移优先——松手位移 ≥36px（吸附宽 92 的约 40%）
+         确定性吸附，与速度无关；速度投影只可降低阈值（短距甩动吸附）、
+         永不抬高（慢拖末段的速度噪声/回弹采样曾把投影压回阈值下导致
+         50px 慢拖不吸附、80/85px 不稳定）。往回方向的速度一律按 0 计。 */
       const s = dr.samples;
+      if (e && typeof e.clientX === "number") s.push({ x: inst.x, t: performance.now() });
+      let vOpen = 0;
       if (s.length >= 2) {
-        const a0 = s[0];
         const b0 = s[s.length - 1];
-        if (b0.t > a0.t) v = (b0.x - a0.x) / (b0.t - a0.t);
+        let a0 = s[0];
+        for (let i = s.length - 2; i >= 0; i--) {
+          if (b0.t - s[i].t >= 30) { a0 = s[i]; break; }
+        }
+        if (b0.t > a0.t) {
+          const v = (b0.x - a0.x) / (b0.t - a0.t);
+          const dir = inst.x !== 0 ? Math.sign(inst.x) : Math.sign(b0.x || v);
+          vOpen = dir !== 0 && Math.sign(v) === dir ? Math.abs(v) : 0;
+        }
       }
-      const projected = inst.x + v * 140;
-      if (canDismiss && inst.x < -16 && projected < -SWIPE_OPEN_THRESHOLD) dock("del");
-      else if (canFav && inst.x > 16 && projected > SWIPE_OPEN_THRESHOLD) dock("fav");
+      const ax = Math.abs(inst.x);
+      const projected = ax + vOpen * 140;
+      const shouldDock = ax >= SWIPE_OPEN_THRESHOLD || (ax > 16 && projected >= SWIPE_OPEN_THRESHOLD);
+      if (canDismiss && inst.x < 0 && shouldDock) dock("del");
+      else if (canFav && inst.x > 0 && shouldDock) dock("fav");
       else closeSwipe();
     }
   };
@@ -3199,6 +3225,14 @@ let resetAnimSeq = 0;
 /* 离屏克隆实测展开/收起两种自然布局：卡高 + 预览行顶位置。
    克隆同帧插入-读取-移除，不产生绘制；克隆已清 transform/动画，读数即纯布局值。 */
 function measureResetCardMetrics(card) {
+  try {
+    return measureResetCardMetricsInner(card);
+  } catch {
+    return null;
+  }
+}
+
+function measureResetCardMetricsInner(card) {
   const parent = card.parentNode;
   if (!parent) return null;
   const clone = card.cloneNode(true);
@@ -3234,6 +3268,18 @@ function measureResetCardMetrics(card) {
 }
 
 function animateResetDetail(card, open) {
+  /* 任何异常都不能让点击无反应（复验第二轮）：测量/WAAPI 出错时直接落到目标态 */
+  try {
+    animateResetDetailInner(card, open);
+  } catch {
+    card.classList.toggle("is-open", open);
+    card.classList.remove("is-animating");
+    card.style.height = "";
+    card.style.overflow = "";
+  }
+}
+
+function animateResetDetailInner(card, open) {
   const detail = card.querySelector(".reset-detail");
   const progress = card.querySelector(".reset-progress");
   const preview = card.querySelector(".reset-preview-row");
@@ -3271,8 +3317,10 @@ function animateResetDetail(card, open) {
     if (progress) progress.style.opacity = "";
   };
   const finish = () => {
+    busyDel(`reset-${token}`);
     const st = resetAnimState.get(card);
     if (!st || st.token !== token) return;
+    if (st.watchdog) clearTimeout(st.watchdog);
     resetAnimState.delete(card);
     /* display 切换与清 inline 同帧完成：此刻卡高已等于目标自然高度、
        预览行已位移到目标位置，摘 .is-open 后自然布局与动画终点重合；
@@ -3348,7 +3396,26 @@ function animateResetDetail(card, open) {
     ));
   }
   resetAnimState.set(card, { token, anims, fromH, toH });
+  busyAdd(`reset-${token}`);
   anims[0].onfinish = finish;
+  /* 看门狗：动画时间已推进但高度仍停在起点（WAAPI 被回收/抑制）才落目标态；
+     帧率低导致 currentTime 未推进时延后复查，不误杀正常动画（复验第二轮） */
+  const watchdogCheck = (stage) => {
+    const st = resetAnimState.get(card);
+    if (!st || st.token !== token) return;
+    const h = card.getBoundingClientRect().height;
+    if (Math.abs(h - fromH) >= 1) return;
+    const ct = anims[0] && typeof anims[0].currentTime === "number" ? anims[0].currentTime : 0;
+    if (stage === 0 && ct < 60) {
+      st.watchdog = setTimeout(() => watchdogCheck(1), 320);
+      return;
+    }
+    if (Math.abs(toH - fromH) > 2) {
+      card.classList.toggle("is-open", open);
+      finish();
+    }
+  };
+  resetAnimState.get(card).watchdog = setTimeout(() => watchdogCheck(0), 180);
   /* WAAPI 被浏览器异常回收时的兜底收尾（token 校验保证不误伤新一轮动画） */
   setTimeout(finish, duration + 150);
 }
@@ -3397,7 +3464,73 @@ function closeResetsDom() {
    新露出的卡片依次淡入上浮；收起：先把高度收回折叠高（多余卡片淡出），
    再渲染折叠态并把展开栏带回点击时的屏幕位置，不跳页顶。
    与重置收起同一套平滑标准：单次高度动画、终点与自然高度严丝合缝。 */
+/* 交互忙碌守卫（复验第二轮）：20 秒定时 render() 全量重建 DOM 会打断进行中的
+   高度动画（元素被替换、动画丢失）并重置已吸附的滑动状态。动画/滑动/拖拽
+   期间推迟定时重渲染，忙碌解除后再渲染（最长推迟 60 秒防倒计时长期不刷新）。 */
+const uiBusyTokens = new Set();
+function busyAdd(t) { uiBusyTokens.add(t); }
+function busyDel(t) { uiBusyTokens.delete(t); }
+function isInteractionBusy() {
+  if (uiBusyTokens.size > 0) return true;
+  for (const inst of swipeInstances.values()) if (inst.side || inst.drag) return true;
+  if (sheetState.dragging || sheetState.dragLeaving || sheetState.entering || sheetState.leaving) return true;
+  if (carousel.drag) return true;
+  return false;
+}
+
 let foldAnimSeq = 0;
+
+/* 克隆实测自然高度（复验第二轮）：克隆强制 content-visibility:visible 后量高，
+   不受屏外估算（contain-intrinsic-size）影响，避免量到估算值误判零位移。
+   mutate 可在测量前改克隆（如只留前 N 个子元素量折叠高）。 */
+function measureNaturalHeight(el, mutate) {
+  const parent = el.parentNode;
+  if (!parent) return null;
+  try {
+    const clone = el.cloneNode(true);
+    clone.style.width = `${el.offsetWidth}px`;
+    clone.style.height = "";
+    clone.style.overflow = "";
+    clone.style.position = "absolute";
+    clone.style.left = "-10000px";
+    clone.style.top = "0";
+    clone.style.visibility = "hidden";
+    clone.style.pointerEvents = "none";
+    clone.style.animation = "none";
+    clone.style.transform = "";
+    clone.querySelectorAll("*").forEach((n) => {
+      n.style.contentVisibility = "visible";
+      n.style.animation = "none";
+    });
+    if (mutate) mutate(clone);
+    parent.appendChild(clone);
+    const h = clone.getBoundingClientRect().height;
+    clone.remove();
+    return h;
+  } catch {
+    return null;
+  }
+}
+
+/* 高度动画看门狗：动画时间已推进（currentTime≥60ms）但高度仍停在起点，
+   才判定 WAAPI 被抑制/回收并直接落终态；帧率低导致 currentTime 未推进时
+   延后复查，不误杀慢帧环境下的正常动画（复验第二轮） */
+function heightAnimWatchdog(el, fromH, toH, anim, isCurrent, onStuck) {
+  let timer = null;
+  const check = (stage) => {
+    if (!isCurrent()) return;
+    const h = el.getBoundingClientRect().height;
+    if (Math.abs(h - fromH) >= 1) return;
+    const ct = anim && typeof anim.currentTime === "number" ? anim.currentTime : 0;
+    if (stage === 0 && ct < 60) {
+      timer = setTimeout(() => check(1), 320);
+      return;
+    }
+    if (Math.abs(toH - fromH) > 2) onStuck();
+  };
+  timer = setTimeout(() => check(0), 180);
+  return { clear: () => clearTimeout(timer) };
+}
 
 function toggleFold(kind) {
   const isDeals = kind === "deals";
@@ -3418,11 +3551,10 @@ function toggleFold(kind) {
     renderTabContent();
     const el = document.querySelector(`[data-fold-list="${kind}"]`);
     if (!el || token !== foldAnimSeq) return;
-    /* 先挂动画隔离类关掉卡片 content-visibility 的屏外估算，再强制布局量自然高，
-       避免量到估算高度导致动画被误判为零位移而瞬时切换（终验 #18） */
+    /* 克隆实测展开自然高（不受 content-visibility 估算影响）；
+       量不到时回退到强制可见后的实测 */
     el.classList.add("is-fold-anim");
-    void el.offsetHeight;
-    const toH = el.getBoundingClientRect().height;
+    const toH = measureNaturalHeight(el) ?? (() => { void el.offsetHeight; return el.getBoundingClientRect().height; })();
     if (Math.abs(toH - fromH) < 1) {
       [...el.children].slice(limit).forEach((c, i) => {
         c.animate(
@@ -3433,70 +3565,88 @@ function toggleFold(kind) {
       el.classList.remove("is-fold-anim");
       return;
     }
+    /* 先把高度钉在折叠高并强制布局，下一帧再启动 WAAPI：
+       首帧必为折叠高，随后逐帧长到自然高，帧采样可观测中间高度 */
     el.style.overflow = "hidden";
     el.style.height = `${fromH}px`;
-    const duration = Math.min(680, 300 + (toH - fromH) * 0.09);
-    const anim = el.animate(
-      [{ height: `${fromH}px` }, { height: `${toH}px` }],
-      { duration, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "forwards" }
-    );
-    [...el.children].slice(limit).forEach((c, i) => {
-      c.animate(
-        [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "translateY(0)" }],
-        { duration: 380, delay: Math.min(i * 35, 320), easing: "cubic-bezier(0.22,1,0.36,1)", fill: "backwards" }
-      );
-    });
-    const done = () => {
+    void el.offsetHeight;
+    const duration = Math.min(720, Math.max(480, 320 + (toH - fromH) * 0.09));
+    requestAnimationFrame(() => {
       if (token !== foldAnimSeq) return;
-      el.style.height = "";
-      el.style.overflow = "";
-      el.classList.remove("is-fold-anim");
-      anim.cancel();
-    };
-    anim.onfinish = done;
-    setTimeout(done, duration + 150);
-  } else {
-    const barTop = bar ? bar.getBoundingClientRect().top : null;
-    const wraps = [...listEl.children];
-    let toH = 0;
-    wraps.slice(0, limit).forEach((w, i) => {
-      toH += w.getBoundingClientRect().height + (i ? 16 : 0);
+      busyAdd(`fold-${token}`);
+      const anim = el.animate(
+        [{ height: `${fromH}px` }, { height: `${toH}px` }],
+        { duration, easing: "cubic-bezier(0.4,0,0.2,1)", fill: "forwards" }
+      );
+      [...el.children].slice(limit).forEach((c, i) => {
+        c.animate(
+          [{ opacity: 0, transform: "translateY(10px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 380, delay: Math.min(i * 35, 320), easing: "cubic-bezier(0.22,1,0.36,1)", fill: "backwards" }
+        );
+      });
+      let doneCalled = false;
+      const done = () => {
+        busyDel(`fold-${token}`);
+        if (doneCalled || token !== foldAnimSeq) return;
+        doneCalled = true;
+        watchdog.clear();
+        el.style.height = "";
+        el.style.overflow = "";
+        el.classList.remove("is-fold-anim");
+        anim.cancel();
+      };
+      const watchdog = heightAnimWatchdog(el, fromH, toH, anim, () => token === foldAnimSeq, done);
+      anim.onfinish = done;
+      setTimeout(done, duration + 200);
     });
+  } else {
     const fromH = listEl.getBoundingClientRect().height;
-    wraps.slice(limit).forEach((c) => {
+    /* 克隆只留前 limit 张量折叠高（真实布局，含间距），收起终点与折叠态严丝合缝 */
+    const toH = measureNaturalHeight(listEl, (clone) => {
+      [...clone.children].slice(limit).forEach((c) => c.remove());
+    }) ?? fromH;
+    [...listEl.children].slice(limit).forEach((c) => {
       c.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: "ease", fill: "forwards" });
     });
     listEl.classList.add("is-fold-anim");
     listEl.style.overflow = "hidden";
     listEl.style.height = `${fromH}px`;
-    const duration = Math.min(600, 280 + (fromH - toH) * 0.07);
-    const anim = listEl.animate(
-      [{ height: `${fromH}px` }, { height: `${toH}px` }],
-      { duration, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "forwards" }
-    );
-    let finished = false;
-    const done = () => {
-      if (finished || token !== foldAnimSeq) return;
-      finished = true;
-      state[key] = false;
-      renderTabContent();
-      /* 收起后把展开栏平滑带回视口中部（终验 #18，与空间版一致）：
-         content-visibility 卡片陆续渲染会让栏位漂移，连续几帧校准到稳定 */
-      const settleBar = (tries) => {
-        if (token !== foldAnimSeq) return;
-        const newBar = document.querySelector(`[data-action="fold-toggle"][data-kind="${kind}"]`);
-        if (!newBar) return;
-        const targetTop = Math.round(window.innerHeight * 0.45);
-        const delta = newBar.getBoundingClientRect().top - targetTop;
-        if (Math.abs(delta) >= 2) {
-          window.scrollTo({ top: window.scrollY + delta, behavior: tries >= 3 ? "smooth" : "auto" });
-        }
-        if (tries > 0) setTimeout(() => settleBar(tries - 1), 120);
+    void listEl.offsetHeight;
+    const duration = Math.min(760, Math.max(460, 320 + (fromH - toH) * 0.1));
+    requestAnimationFrame(() => {
+      if (token !== foldAnimSeq) return;
+      busyAdd(`fold-${token}`);
+      const anim = listEl.animate(
+        [{ height: `${fromH}px` }, { height: `${toH}px` }],
+        { duration, easing: "cubic-bezier(0.4,0,0.2,1)", fill: "forwards" }
+      );
+      let finished = false;
+      const done = () => {
+        busyDel(`fold-${token}`);
+        if (finished || token !== foldAnimSeq) return;
+        finished = true;
+        watchdog.clear();
+        state[key] = false;
+        renderTabContent();
+        /* 收起后把展开栏平滑带回视口中部（终验 #18，与空间版一致）：
+           content-visibility 卡片陆续渲染会让栏位漂移，连续几帧校准到稳定 */
+        const settleBar = (tries) => {
+          if (token !== foldAnimSeq) return;
+          const newBar = document.querySelector(`[data-action="fold-toggle"][data-kind="${kind}"]`);
+          if (!newBar) return;
+          const targetTop = Math.round(window.innerHeight * 0.45);
+          const delta = newBar.getBoundingClientRect().top - targetTop;
+          if (Math.abs(delta) >= 2) {
+            window.scrollTo({ top: window.scrollY + delta, behavior: tries >= 3 ? "smooth" : "auto" });
+          }
+          if (tries > 0) setTimeout(() => settleBar(tries - 1), 120);
+        };
+        requestAnimationFrame(() => settleBar(3));
       };
-      requestAnimationFrame(() => settleBar(3));
-    };
-    anim.onfinish = done;
-    setTimeout(done, duration + 150);
+      const watchdog = heightAnimWatchdog(listEl, fromH, toH, anim, () => token === foldAnimSeq, done);
+      anim.onfinish = done;
+      setTimeout(done, duration + 200);
+    });
   }
 }
 
@@ -3520,62 +3670,82 @@ function toggleSectionAnimated(getSection, isOpen, setOpen) {
     const el = getSection();
     if (!el || token !== sectionAnimSeq) return;
     el.classList.add("is-section-anim");
-    void el.offsetHeight;
-    const toH = el.getBoundingClientRect().height;
+    /* 克隆实测展开自然高（已读区/已过期/普通更新同一标准，复验第二轮） */
+    const toH = measureNaturalHeight(el) ?? (() => { void el.offsetHeight; return el.getBoundingClientRect().height; })();
     if (Math.abs(toH - fromH) < 1) {
       el.classList.remove("is-section-anim");
       return;
     }
     el.style.overflow = "hidden";
     el.style.height = `${fromH}px`;
-    const anim = el.animate(
-      [{ height: `${fromH}px` }, { height: `${toH}px` }],
-      { duration: 320, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "forwards" }
-    );
-    const body = el.querySelector("[data-section-body]");
-    if (body) {
-      body.animate(
-        [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
-        { duration: 300, easing: "ease", fill: "backwards" }
-      );
-    }
-    const done = () => {
+    void el.offsetHeight;
+    requestAnimationFrame(() => {
       if (token !== sectionAnimSeq) return;
-      el.style.height = "";
-      el.style.overflow = "";
-      el.classList.remove("is-section-anim");
-      anim.cancel();
-    };
-    anim.onfinish = done;
-    setTimeout(done, 470);
+      busyAdd(`section-${token}`);
+      const anim = el.animate(
+        [{ height: `${fromH}px` }, { height: `${toH}px` }],
+        { duration: 400, easing: "cubic-bezier(0.4,0,0.2,1)", fill: "forwards" }
+      );
+      const body = el.querySelector("[data-section-body]");
+      if (body) {
+        body.animate(
+          [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }],
+          { duration: 300, easing: "ease", fill: "backwards" }
+        );
+      }
+      let doneCalled = false;
+      const done = () => {
+        busyDel(`section-${token}`);
+        if (doneCalled || token !== sectionAnimSeq) return;
+        doneCalled = true;
+        watchdog.clear();
+        el.style.height = "";
+        el.style.overflow = "";
+        el.classList.remove("is-section-anim");
+        anim.cancel();
+      };
+      const watchdog = heightAnimWatchdog(el, fromH, toH, anim, () => token === sectionAnimSeq, done);
+      anim.onfinish = done;
+      setTimeout(done, 600);
+    });
   } else {
-    const header = section.querySelector("[data-section-header]");
     const fromH = section.getBoundingClientRect().height;
-    const cs = getComputedStyle(section);
-    const toH =
-      (header ? header.getBoundingClientRect().height : 44) +
-      parseFloat(cs.paddingTop || "0") +
-      parseFloat(cs.paddingBottom || "0") +
-      parseFloat(cs.borderTopWidth || "0") +
-      parseFloat(cs.borderBottomWidth || "0");
+    /* 克隆去掉 body 量收起高（标题行+内边距+边框实测，终点严丝合缝） */
+    const toH = measureNaturalHeight(section, (clone) => {
+      clone.querySelector("[data-section-body]")?.remove();
+    }) ?? (() => {
+      const header = section.querySelector("[data-section-header]");
+      const cs = getComputedStyle(section);
+      return (header ? header.getBoundingClientRect().height : 44) +
+        parseFloat(cs.paddingTop || "0") + parseFloat(cs.paddingBottom || "0") +
+        parseFloat(cs.borderTopWidth || "0") + parseFloat(cs.borderBottomWidth || "0");
+    })();
     section.classList.add("is-section-anim");
     section.style.overflow = "hidden";
     section.style.height = `${fromH}px`;
-    const body = section.querySelector("[data-section-body]");
-    if (body) body.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: "ease", fill: "forwards" });
-    const anim = section.animate(
-      [{ height: `${fromH}px` }, { height: `${toH}px` }],
-      { duration: 280, easing: "cubic-bezier(0.22,1,0.36,1)", fill: "forwards" }
-    );
-    let finished = false;
-    const done = () => {
-      if (finished || token !== sectionAnimSeq) return;
-      finished = true;
-      setOpen(false);
-      renderTabContent();
-    };
-    anim.onfinish = done;
-    setTimeout(done, 430);
+    void section.offsetHeight;
+    requestAnimationFrame(() => {
+      if (token !== sectionAnimSeq) return;
+      busyAdd(`section-${token}`);
+      const body = section.querySelector("[data-section-body]");
+      if (body) body.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: "ease", fill: "forwards" });
+      const anim = section.animate(
+        [{ height: `${fromH}px` }, { height: `${toH}px` }],
+        { duration: 340, easing: "cubic-bezier(0.4,0,0.2,1)", fill: "forwards" }
+      );
+      let finished = false;
+      const done = () => {
+        busyDel(`section-${token}`);
+        if (finished || token !== sectionAnimSeq) return;
+        finished = true;
+        watchdog.clear();
+        setOpen(false);
+        renderTabContent();
+      };
+      const watchdog = heightAnimWatchdog(section, fromH, toH, anim, () => token === sectionAnimSeq, done);
+      anim.onfinish = done;
+      setTimeout(done, 540);
+    });
   }
 }
 
@@ -3791,10 +3961,33 @@ window.addEventListener("resize", () => {
   }
 });
 
-setInterval(() => {
-  state.now = Date.now();
-  if (state.data) render();
-}, 20000);
+let renderDeferSince = 0;
+function schedulePeriodicRender() {
+  setTimeout(() => {
+    state.now = Date.now();
+    if (state.data && isInteractionBusy() && (renderDeferSince === 0 || Date.now() - renderDeferSince < 60000)) {
+      if (!renderDeferSince) renderDeferSince = Date.now();
+      schedulePeriodicRenderRetry();
+      return;
+    }
+    renderDeferSince = 0;
+    if (state.data) render();
+    schedulePeriodicRender();
+  }, 20000);
+}
+function schedulePeriodicRenderRetry() {
+  setTimeout(() => {
+    state.now = Date.now();
+    if (state.data && isInteractionBusy() && (renderDeferSince === 0 || Date.now() - renderDeferSince < 60000)) {
+      schedulePeriodicRenderRetry();
+      return;
+    }
+    renderDeferSince = 0;
+    if (state.data) render();
+    schedulePeriodicRender();
+  }, 2000);
+}
+schedulePeriodicRender();
 
 render();
 loadData();

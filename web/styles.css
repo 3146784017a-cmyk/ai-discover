@@ -1842,6 +1842,14 @@ body.sheet-open .scan-ripple {
 [data-anim-section].is-section-anim .stagger > * {
   content-visibility: visible;
 }
+/* 高度动画期间关掉卡片扫光层动画（逐帧重绘是掉帧来源，动画结束即恢复） */
+[data-fold-list].is-fold-anim .apple-card::after,
+[data-fold-list].is-fold-anim .editorial-card::after,
+[data-anim-section].is-section-anim .apple-card::after,
+[data-anim-section].is-section-anim .editorial-card::after {
+  animation: none !important;
+  opacity: 0 !important;
+}
 /* 面板底部固定操作区：主按钮整宽 + 域名小字，次操作横排 */
 .sheet-actions {
   flex: none;
@@ -1966,6 +1974,7 @@ body.is-scrolling .level-sweep {
   align-items: center;
   gap: 8px;
   margin-top: 8px;
+  cursor: pointer;
 }
 .reset-preview {
   flex: 1;
@@ -1986,8 +1995,15 @@ body.is-scrolling .level-sweep {
   height: 40px;
   margin: -8px -6px -8px 0;
   border-radius: 999px;
-  color: var(--dim);
+  color: var(--text);
+  cursor: pointer;
+  /* 玻璃胶囊底：箭头在任何厂商色上都清晰可见（复验第二轮「行无箭头」） */
+  background: rgba(255, 255, 255, 0.38);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 4px 14px rgba(31, 38, 135, 0.10);
 }
+.reset-card { cursor: pointer; }
+.reset-card a, .reset-card button, .reset-card label { cursor: pointer; }
 .reset-card:not(.is-open) .reset-progress { display: none; }
 .reset-card:not(.is-open) .reset-detail { display: none; }
 /* 展开区头部（玻璃缩小钮行）：展开态出现，全宽度一致 */
@@ -2162,7 +2178,11 @@ body.is-scrolling .level-sweep {
     height: 40px;
     margin: -8px -6px -8px 0;
     border-radius: 999px;
-    color: var(--dim);
+    color: var(--text);
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.38);
+    border: 1px solid rgba(255, 255, 255, 0.55);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 4px 14px rgba(31, 38, 135, 0.10);
   }
   /* 蛋卡（待领取列表）与精选同宽、明显更扁：高度向 AI 大事卡看齐并再略矮一档——
      内边距再收、动作行上边距收紧；标题小一号最多两行省略、摘要 2 行、按钮 40px，
