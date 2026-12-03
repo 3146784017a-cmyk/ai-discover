@@ -1212,7 +1212,13 @@ interface DisplayJob {
 async function resolveDisplayFields(
   env: Env,
   jobs: DisplayJob[],
-): Promise<{ displays: string[]; translated: number; failed: number }> {
+): Promise<{
+  displays: string[];
+  translated: number;
+  failed: number;
+  debug: { source: string; raw: string; reason: string }[];
+  method: string;
+}> {
   const displays: string[] = new Array(jobs.length).fill("");
   const queueIdx: number[] = [];
   jobs.forEach((j, i) => {
@@ -1228,8 +1234,12 @@ async function resolveDisplayFields(
   });
   let translated = 0;
   let failed = 0;
+  let debug: { source: string; raw: string; reason: string }[] = [];
+  let method = "no-op";
   if (queueIdx.length) {
     const out = await translateTexts(env, queueIdx.map((i) => jobs[i].original));
+    debug = out.debug;
+    method = out.method;
     queueIdx.forEach((jobIdx, k) => {
       const t = out.texts[k];
       const j = jobs[jobIdx];
@@ -1243,7 +1253,7 @@ async function resolveDisplayFields(
       }
     });
   }
-  return { displays, translated, failed };
+  return { displays, translated, failed, debug, method };
 }
 
 export async function persistResults(env: Env, results: VendorResult[]): Promise<BatchCounts> {
@@ -1926,11 +1936,19 @@ export async function repairStoredData(
   translated: number;
   translationRemaining: number;
   translationFailed: number;
+  translationMethod: string;
+  translationDebug: { source: string; raw: string; reason: string }[];
 }> {
   const fixed: string[] = [];
   let processed = 0;
   let translated = 0;
   let translationFailed = 0;
+  let translationMethod = "no-op";
+  const translationDebug: { source: string; raw: string; reason: string }[] = [];
+  const collectDebug = (dbg: { source: string; raw: string; reason: string }[], method: string): void => {
+    if (method !== "no-op") translationMethod = method;
+    for (const d of dbg) if (translationDebug.length < 3) translationDebug.push(d);
+  };
   const now = Date.now();
   if (reset) {
     await setMeta(env, "repair_attempted", "[]");
@@ -2052,6 +2070,12 @@ export async function repairStoredData(
 
   let processedDeals = 0;
   let processedNews = 0;
+  /* 清洗两阶段：先逐行算出清洗后的原文（回源抓取在此阶段），
+     再把全部字段合并成一次批量翻译，最后统一落库——避免逐行调用翻译拖长请求 */
+  interface PreparedDeal { r: DealRowFull; oTitle: string; oDesc: string; oElig: string; valueLabel: string }
+  interface PreparedNews { r: NewsRowFull; oTitle: string; oSummary: string }
+  const preparedDeals: PreparedDeal[] = [];
+  const preparedNews: PreparedNews[] = [];
   for (const r of todoDeals) {
     if (processed >= limit) break;
     processed++;
@@ -2068,34 +2092,8 @@ export async function repairStoredData(
     }
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
     if (isBoilerplate(description) || looksLikeNav(description)) description = "";
-    const oTitle = sanitizeText(title);
-    const oDesc = sanitizeText(description);
-    const oElig = st.oElig;
-    const res = await resolveDisplayFields(env, [
-      { original: oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
-      { original: oDesc, prevDisplay: st.description, prevOriginal: st.oDesc },
-      { original: oElig, prevDisplay: st.eligibility, prevOriginal: st.oElig },
-    ]);
-    translated += res.translated;
-    translationFailed += res.failed;
-    const [dTitle, dDesc, dElig] = res.displays;
-    await env.DB.prepare(
-      "UPDATE deals SET title=?, description=?, eligibility=?, original_title=?, original_description=?, original_eligibility=?, value_label=?, dedupe_key=?, updated_at=? WHERE id=?",
-    )
-      .bind(dTitle, dDesc, dElig, oTitle, oDesc, oElig, valueLabel, dedupeKey(r.vendor_id, oTitle), now, r.id)
-      .run()
-      .catch(async () => {
-        await env.DB.prepare(
-          "UPDATE deals SET title=?, description=?, eligibility=?, original_title=?, original_description=?, original_eligibility=?, value_label=?, updated_at=? WHERE id=?",
-        )
-          .bind(dTitle, dDesc, dElig, oTitle, oDesc, oElig, valueLabel, now, r.id)
-          .run();
-      });
-    Object.assign(st, { title: dTitle, description: dDesc, eligibility: dElig, oTitle, oDesc, oElig, value_label: valueLabel });
-    attempted.add(`d${r.id}`);
-    fixed.push(`deal#${r.id} ${oTitle.slice(0, 40)}`);
+    preparedDeals.push({ r, oTitle: sanitizeText(title), oDesc: sanitizeText(description), oElig: st.oElig, valueLabel });
   }
-
   for (const r of todoNews) {
     if (processed >= limit) break;
     processed++;
@@ -2110,30 +2108,70 @@ export async function repairStoredData(
     }
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
     if (isBoilerplate(summary) || looksLikeNav(summary)) summary = "";
-    const oTitle = sanitizeText(title);
-    const oSummary = sanitizeText(summary);
-    const res = await resolveDisplayFields(env, [
-      { original: oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
-      { original: oSummary, prevDisplay: st.summary, prevOriginal: st.oSummary },
+    preparedNews.push({ r, oTitle: sanitizeText(title), oSummary: sanitizeText(summary) });
+  }
+  if (preparedDeals.length || preparedNews.length) {
+    const cleanRes = await resolveDisplayFields(env, [
+      ...preparedDeals.flatMap((pd) => {
+        const st = dealState.get(pd.r.id)!;
+        return [
+          { original: pd.oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
+          { original: pd.oDesc, prevDisplay: st.description, prevOriginal: st.oDesc },
+          { original: pd.oElig, prevDisplay: st.eligibility, prevOriginal: st.oElig },
+        ];
+      }),
+      ...preparedNews.flatMap((pn) => {
+        const st = newsState.get(pn.r.id)!;
+        return [
+          { original: pn.oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
+          { original: pn.oSummary, prevDisplay: st.summary, prevOriginal: st.oSummary },
+        ];
+      }),
     ]);
-    translated += res.translated;
-    translationFailed += res.failed;
-    const [dTitle, dSummary] = res.displays;
-    await env.DB.prepare(
-      "UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=?, dedupe_key=?, updated_at=? WHERE id=?",
-    )
-      .bind(dTitle, dSummary, oTitle, oSummary, dedupeKey(r.vendor_id, oTitle), now, r.id)
-      .run()
-      .catch(async () => {
-        await env.DB.prepare(
-          "UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=?, updated_at=? WHERE id=?",
-        )
-          .bind(dTitle, dSummary, oTitle, oSummary, now, r.id)
-          .run();
-      });
-    Object.assign(st, { title: dTitle, summary: dSummary, oTitle, oSummary });
-    attempted.add(`n${r.id}`);
-    fixed.push(`news#${r.id} ${oTitle.slice(0, 40)}`);
+    translated += cleanRes.translated;
+    translationFailed += cleanRes.failed;
+    collectDebug(cleanRes.debug, cleanRes.method);
+    let di = 0;
+    for (const pd of preparedDeals) {
+      const [dTitle, dDesc, dElig] = cleanRes.displays.slice(di, di + 3);
+      di += 3;
+      const st = dealState.get(pd.r.id)!;
+      await env.DB.prepare(
+        "UPDATE deals SET title=?, description=?, eligibility=?, original_title=?, original_description=?, original_eligibility=?, value_label=?, dedupe_key=?, updated_at=? WHERE id=?",
+      )
+        .bind(dTitle, dDesc, dElig, pd.oTitle, pd.oDesc, pd.oElig, pd.valueLabel, dedupeKey(pd.r.vendor_id, pd.oTitle), now, pd.r.id)
+        .run()
+        .catch(async () => {
+          await env.DB.prepare(
+            "UPDATE deals SET title=?, description=?, eligibility=?, original_title=?, original_description=?, original_eligibility=?, value_label=?, updated_at=? WHERE id=?",
+          )
+            .bind(dTitle, dDesc, dElig, pd.oTitle, pd.oDesc, pd.oElig, pd.valueLabel, now, pd.r.id)
+            .run();
+        });
+      Object.assign(st, { title: dTitle, description: dDesc, eligibility: dElig, oTitle: pd.oTitle, oDesc: pd.oDesc, oElig: pd.oElig, value_label: pd.valueLabel });
+      attempted.add(`d${pd.r.id}`);
+      fixed.push(`deal#${pd.r.id} ${pd.oTitle.slice(0, 40)}`);
+    }
+    for (const pn of preparedNews) {
+      const [dTitle, dSummary] = cleanRes.displays.slice(di, di + 2);
+      di += 2;
+      const st = newsState.get(pn.r.id)!;
+      await env.DB.prepare(
+        "UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=?, dedupe_key=?, updated_at=? WHERE id=?",
+      )
+        .bind(dTitle, dSummary, pn.oTitle, pn.oSummary, dedupeKey(pn.r.vendor_id, pn.oTitle), now, pn.r.id)
+        .run()
+        .catch(async () => {
+          await env.DB.prepare(
+            "UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=?, updated_at=? WHERE id=?",
+          )
+            .bind(dTitle, dSummary, pn.oTitle, pn.oSummary, now, pn.r.id)
+            .run();
+        });
+      Object.assign(st, { title: dTitle, summary: dSummary, oTitle: pn.oTitle, oSummary: pn.oSummary });
+      attempted.add(`n${pn.r.id}`);
+      fixed.push(`news#${pn.r.id} ${pn.oTitle.slice(0, 40)}`);
+    }
   }
 
   /* 翻译回填：展示字段仍为英文的行逐字段送译（不受 repair_attempted 限制）；
@@ -2156,9 +2194,10 @@ export async function repairStoredData(
     if (needsTranslation(st.summary)) tjobs.push({ key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
   }
   const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 3);
-  const capped = runnable.slice(0, 80);
+  const capped = runnable.slice(0, 24);
   if (capped.length) {
     const out = await translateTexts(env, capped.map((j) => j.original));
+    collectDebug(out.debug, out.method);
     const touchedDeals = new Set<number>();
     const touchedNews = new Set<number>();
     capped.forEach((j, k) => {
@@ -2228,5 +2267,7 @@ export async function repairStoredData(
     translated,
     translationRemaining,
     translationFailed,
+    translationMethod,
+    translationDebug,
   };
 }

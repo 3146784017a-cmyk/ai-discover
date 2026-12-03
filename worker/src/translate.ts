@@ -31,15 +31,17 @@ export interface TranslateOutcome {
   failed: number;
   /** 实际走通的通道（报告/日志用） */
   method: string;
+  /** 失败采样（最多 3 条：原文片段/模型原始输出片段/失败原因），供线上诊断 */
+  debug: { source: string; raw: string; reason: string }[];
 }
 
 const MODEL = "@cf/meta/m2m100-1.2b";
-const BATCH_MAX_ITEMS = 40;
+const BATCH_MAX_ITEMS = 24;
 const BATCH_MAX_CHARS = 6_000;
 const BATCH_POLL_MS = 700;
-const BATCH_TIMEOUT_MS = 25_000;
-const SYNC_TIMEOUT_MS = 8_000;
-const SYNC_CONCURRENCY = 4;
+const BATCH_TIMEOUT_MS = 12_000;
+const SYNC_TIMEOUT_MS = 6_000;
+const SYNC_CONCURRENCY = 6;
 
 /* ---------------- 语言判定 ---------------- */
 
@@ -82,7 +84,7 @@ const PROTECTED_TERMS = [
   "token", "tokens", "agent", "agents", "benchmark", "benchmarks",
 ];
 
-const PLACEHOLDER_RE = /ZXQ\s*(\d+)\s*QXZ/gi;
+const PLACEHOLDER_RE = /Z\s*X\s*Q\s*(\d+)\s*Q\s*X\s*Z/gi;
 
 function protectTerms(text: string): { text: string; terms: string[] } {
   const terms: string[] = [];
@@ -175,25 +177,36 @@ function polishChinese(s: string): string {
 
 function numberTokens(s: string): string[] {
   const norm = s.replace(/[０-９]/g, (c) => String(c.charCodeAt(0) - 0xff10)).replace(/,/g, "");
-  return norm.match(/\d+(?:\.\d+)?/g) ?? [];
+  /* 规范化：去前导零/尾随零（02→2、5.20→5.2），日期与金额的写法差异不误判丢失 */
+  return (norm.match(/\d+(?:\.\d+)?/g) ?? []).map((t) => {
+    const [int, frac] = t.split(".");
+    const i = int.replace(/^0+(?=\d)/, "");
+    const f = (frac ?? "").replace(/0+$/, "");
+    return f ? `${i}.${f}` : i;
+  });
 }
 
-function validateTranslation(source: string, translated: string, terms: string[]): boolean {
+/** 校验译文；返回 null 表示通过，否则返回失败原因（供线上诊断采样） */
+function validateTranslation(source: string, translated: string, terms: string[]): string | null {
   const out = translated.trim();
-  if (!out) return false;
-  if (/ZXQ\s*\d+\s*QXZ/i.test(out)) return false; // 占位符未还原干净
+  if (!out) return "empty";
+  if (/Z\s*X\s*Q\s*\d+\s*Q\s*X\s*Z/i.test(out)) return "placeholder-residue";
   const han = (out.match(HAN_RE) ?? []).length;
-  if (han < 2) return false;
-  if (out.length > Math.max(400, source.length * 3)) return false;
-  /* 数字/金额不得丢失（允许千分位与全角差异） */
+  if (han < 2) return "han<2";
+  if (out.length > Math.max(400, source.length * 3)) return "too-long";
+  /* 数字/金额不得丢失（允许千分位、全角与前导零差异） */
   const outNums = new Set(numberTokens(out));
-  for (const n of new Set(numberTokens(source))) if (!outNums.has(n)) return false;
+  for (const n of new Set(numberTokens(source))) if (!outNums.has(n)) return `number-lost:${n}`;
   /* 受保护专有名词必须仍在（大小写不敏感） */
   const lower = out.toLowerCase();
-  for (const t of terms) if (!lower.includes(t.toLowerCase())) return false;
-  /* 英文长句不得残留 */
-  if (EN_CLAUSE_RE.test(out)) return false;
-  return true;
+  for (const t of terms) if (!lower.includes(t.toLowerCase())) return `term-lost:${t}`;
+  /* 英文长句不得残留（先剥掉受保护专有名词再判，避免产品名串误判） */
+  let stripped = out;
+  for (const t of terms) {
+    stripped = stripped.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), " ");
+  }
+  if (EN_CLAUSE_RE.test(stripped)) return "en-clause";
+  return null;
 }
 
 /* ---------------- Workers AI 调用 ---------------- */
@@ -289,17 +302,27 @@ async function runBatchChunk(ai: AiBindingLike, chunk: BatchItem[]): Promise<Map
   return out;
 }
 
-async function translateOne(ai: AiBindingLike, item: BatchItem): Promise<string | null> {
+async function translateOne(
+  ai: AiBindingLike,
+  item: BatchItem,
+  debug: { source: string; raw: string; reason: string }[],
+): Promise<string | null> {
   /* 保护版同步 → 无保护版同步，逐级校验 */
   const protectedOut = await runSync(ai, item.protectedText);
   if (protectedOut) {
     const restored = polishChinese(restoreTerms(protectedOut, item.terms));
-    if (validateTranslation(item.source, restored, item.terms)) return restored;
+    const reason = validateTranslation(item.source, restored, item.terms);
+    if (!reason) return restored;
+    if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: protectedOut.slice(0, 120), reason });
+  } else if (debug.length < 3) {
+    debug.push({ source: item.source.slice(0, 80), raw: "", reason: "sync-no-output" });
   }
   const plainOut = await runSync(ai, item.source);
   if (plainOut) {
     const polished = polishChinese(plainOut);
-    if (validateTranslation(item.source, polished, item.terms)) return polished;
+    const reason = validateTranslation(item.source, polished, item.terms);
+    if (!reason) return polished;
+    if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: plainOut.slice(0, 120), reason: `plain:${reason}` });
   }
   return null;
 }
@@ -319,8 +342,8 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
     const { text: protectedText, terms } = protectTerms(t.trim());
     items.push({ idx, source: t.trim(), protectedText, terms });
   });
-  if (!items.length) return { texts: results, translated: 0, failed: 0, method: "no-op" };
-  if (!env.AI) return { texts: results, translated: 0, failed: items.length, method: "no-ai-binding" };
+  if (!items.length) return { texts: results, translated: 0, failed: 0, method: "no-op", debug: [] };
+  if (!env.AI) return { texts: results, translated: 0, failed: items.length, method: "no-ai-binding", debug: [] };
 
   const ai = env.AI;
   let method = "workers-ai-m2m100-batch";
@@ -352,16 +375,19 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
 
   let translated = 0;
   let failed = 0;
+  const debug: { source: string; raw: string; reason: string }[] = [];
   const pending: BatchItem[] = [];
   for (const item of items) {
     const raw = batchResults.get(item.idx);
     if (raw) {
       const restored = polishChinese(restoreTerms(raw, item.terms));
-      if (validateTranslation(item.source, restored, item.terms)) {
+      const reason = validateTranslation(item.source, restored, item.terms);
+      if (!reason) {
         results[item.idx] = restored;
         translated++;
         continue;
       }
+      if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: raw.slice(0, 120), reason: `batch:${reason}` });
     }
     pending.push(item);
   }
@@ -373,7 +399,7 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
     const workers = Array.from({ length: Math.min(SYNC_CONCURRENCY, pending.length) }, async () => {
       while (cursor < pending.length) {
         const item = pending[cursor++];
-        const out = await translateOne(ai, item);
+        const out = await translateOne(ai, item, debug);
         if (out) {
           results[item.idx] = out;
           translated++;
@@ -385,5 +411,5 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
     await Promise.all(workers);
   }
 
-  return { texts: results, translated, failed, method };
+  return { texts: results, translated, failed, method, debug };
 }
