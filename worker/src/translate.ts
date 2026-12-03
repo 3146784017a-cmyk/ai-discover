@@ -323,8 +323,9 @@ async function runSync(ai: AiBindingLike, text: string, timeoutMs: number = SYNC
   return null;
 }
 
-/* 兜底通道：MyMemory 免费翻译 API（Workers AI 当日 Neurons 额度耗尽/限流时启用；
-   匿名额度按出口 IP 计，超限返回 WARNING 文本，识别后按失败处理不落库） */
+/* 兜底通道：MyMemory / LibreTranslate 公共实例（Workers AI 当日 Neurons 额度耗尽时启用；
+   免费额度按出口 IP 计，超限/报错识别后按失败处理，警告文本绝不落库） */
+let lastFallbackError = "";
 async function runMyMemory(text: string): Promise<string | null> {
   const chunks: string[] = [];
   let rest = text;
@@ -338,18 +339,59 @@ async function runMyMemory(text: string): Promise<string | null> {
   const parts: string[] = [];
   for (const chunk of chunks) {
     try {
-      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en%7Czh-CN`;
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en%7Czh-CN&de=ai-discover-radar%40example.com`;
       const resp = await withTimeout(fetch(url), 10_000);
-      if (!resp.ok) return null;
+      if (!resp.ok) {
+        lastFallbackError = `mm-http-${resp.status}`;
+        return null;
+      }
       const data = (await resp.json()) as { responseData?: { translatedText?: string }; quotaFinished?: boolean };
       const t = data.responseData?.translatedText;
-      if (!t || data.quotaFinished || /MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID/i.test(t)) return null;
+      if (!t || data.quotaFinished || /MYMEMORY WARNING|QUERY LENGTH LIMIT|INVALID/i.test(t)) {
+        lastFallbackError = "mm-quota";
+        return null;
+      }
       parts.push(t);
-    } catch {
+    } catch (e) {
+      lastFallbackError = `mm-throw:${e instanceof Error ? e.message.slice(0, 40) : "err"}`;
       return null;
     }
   }
   return parts.join("");
+}
+
+const LIBRE_INSTANCES = [
+  "https://translate.argosopentech.com/translate",
+  "https://libretranslate.de/translate",
+  "https://translate.flossboxin.org.in/translate",
+];
+async function runLibre(text: string): Promise<string | null> {
+  for (const endpoint of LIBRE_INSTANCES) {
+    try {
+      const resp = await withTimeout(
+        fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ q: text, source: "en", target: "zh", format: "text" }),
+        }),
+        12_000,
+      );
+      if (!resp.ok) {
+        lastFallbackError = `libre-http-${resp.status}`;
+        continue;
+      }
+      const data = (await resp.json()) as { translatedText?: string; error?: string };
+      if (data.translatedText && !data.error) return data.translatedText;
+      lastFallbackError = `libre-err:${String(data.error ?? "empty").slice(0, 40)}`;
+    } catch (e) {
+      lastFallbackError = `libre-throw:${e instanceof Error ? e.message.slice(0, 40) : "err"}`;
+    }
+  }
+  return null;
+}
+
+async function runFallback(text: string): Promise<string | null> {
+  return (await runMyMemory(text)) ?? (await runLibre(text));
 }
 
 interface BatchItem {
@@ -416,7 +458,7 @@ async function translateOne(
     await sleep(600);
     protectedOut = await runSync(ai, item.protectedText, 12_000);
   }
-  if (!protectedOut) protectedOut = await runMyMemory(item.protectedText);
+  if (!protectedOut) protectedOut = await runFallback(item.protectedText);
   let lastReason = "";
   if (protectedOut) {
     const restored = repairNumbers(item.source, polishChinese(restoreTerms(protectedOut, item.terms)));
@@ -425,10 +467,10 @@ async function translateOne(
     lastReason = reason;
     if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: protectedOut.slice(0, 120), reason });
   } else if (debug.length < 3) {
-    debug.push({ source: item.source.slice(0, 80), raw: "", reason: "sync-no-output" });
+    debug.push({ source: item.source.slice(0, 80), raw: "", reason: `sync-no-output+fb:${lastFallbackError || "none"}` });
   }
   let plainOut = await runSync(ai, item.source);
-  if (!plainOut) plainOut = await runMyMemory(item.source);
+  if (!plainOut) plainOut = await runFallback(item.source);
   if (plainOut) {
     const polished = repairNumbers(item.source, polishChinese(plainOut));
     const reason = validateTranslation(item.source, polished, item.terms);
@@ -448,7 +490,7 @@ async function translateOne(
       }
       const segProt = protectTerms(seg);
       let segOut = await runSync(ai, segProt.text, 12_000);
-      if (!segOut) segOut = await runMyMemory(segProt.text);
+      if (!segOut) segOut = await runFallback(segProt.text);
       if (!segOut) {
         segOk = false;
         break;
