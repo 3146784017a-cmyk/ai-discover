@@ -478,9 +478,10 @@ async function translateOne(
     lastReason = reason;
     if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: plainOut.slice(0, 120), reason: `plain:${reason}` });
   }
-  /* 第三级：分段翻译（仅英文残留时启用，省子请求；长标题/口号整句常被机翻留英文尾巴） */
+  /* 第三级：分段翻译（整段校验失败时启用：长文本尾部常被机翻截断，
+     导致尾部数字/专有名词丢失或英文残留；分段后逐段更易保全） */
   const segments = item.source.split(/(?<=[.:;!?])\s+/).filter((s) => s.trim().length > 1);
-  if (segments.length > 1 && lastReason.includes("en-clause")) {
+  if (segments.length > 1 && lastReason) {
     const parts: string[] = [];
     let segOk = true;
     for (const seg of segments) {
