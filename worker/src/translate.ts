@@ -39,9 +39,9 @@ const MODEL = "@cf/meta/m2m100-1.2b";
 const BATCH_MAX_ITEMS = 24;
 const BATCH_MAX_CHARS = 6_000;
 const BATCH_POLL_MS = 700;
-const BATCH_TIMEOUT_MS = 12_000;
-const SYNC_TIMEOUT_MS = 6_000;
-const SYNC_CONCURRENCY = 6;
+const BATCH_TIMEOUT_MS = 18_000;
+const SYNC_TIMEOUT_MS = 9_000;
+const SYNC_CONCURRENCY = 4;
 
 /* ---------------- 语言判定 ---------------- */
 
@@ -197,6 +197,54 @@ function numberTokens(s: string): string[] {
   });
 }
 
+/* 机翻常把数字写成中文数词（72→七十二、2026→二零二六）：校验前把数词还原成阿拉伯数字，
+   既避免 number-lost 误杀，也让展示保持数字写法（金额/日期更易读） */
+const CN_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+function cnValueForm(n: number): string {
+  if (n === 0) return "零";
+  const units = ["", "十", "百", "千"];
+  const str = String(n);
+  let s = "";
+  for (let i = 0; i < str.length; i++) {
+    const digit = Number(str[i]);
+    const pos = str.length - 1 - i;
+    if (digit === 0) {
+      if (s && !s.endsWith("零") && pos !== 0) s += "零";
+    } else {
+      if (!(digit === 1 && pos === 1 && i === 0)) s += CN_DIGITS[digit];
+      s += units[pos];
+    }
+  }
+  return s.replace(/零+$/, "") || "零";
+}
+function cnSpellings(num: string): string[] {
+  const clean = num.replace(/%$/, "");
+  const out = new Set<string>();
+  if (/^\d+$/.test(clean)) {
+    out.add([...clean].map((c) => CN_DIGITS[Number(c)]).join("")); /* 逐字读法：二零二六 */
+    if (clean.length <= 4) out.add(cnValueForm(Number(clean))); /* 数值读法：七十二 */
+    if (clean.length === 2 && clean[0] === "2") out.add(`两${CN_DIGITS[Number(clean[1])]}`);
+  } else if (/^\d+\.\d+$/.test(clean)) {
+    const [i, f] = clean.split(".");
+    out.add(`${cnValueForm(Number(i))}点${[...f].map((c) => CN_DIGITS[Number(c)]).join("")}`);
+  }
+  return [...out].filter((s) => s.length >= 1);
+}
+function repairNumbers(source: string, out: string): string {
+  let res = out;
+  const srcNums = [...new Set(source.match(/\d+(?:\.\d+)?%?/g) ?? [])];
+  for (const num of srcNums) {
+    if (res.includes(num)) continue;
+    for (const spelling of cnSpellings(num)) {
+      if (res.includes(spelling)) {
+        res = res.replace(spelling, num);
+        break;
+      }
+    }
+  }
+  return res;
+}
+
 /** 校验译文；返回 null 表示通过，否则返回失败原因（供线上诊断采样） */
 function validateTranslation(source: string, translated: string, terms: string[]): string | null {
   const out = translated.trim();
@@ -330,10 +378,10 @@ async function translateOne(
   let protectedOut = await runSync(ai, item.protectedText);
   if (!protectedOut) {
     await sleep(600);
-    protectedOut = await runSync(ai, item.protectedText, 10_000);
+    protectedOut = await runSync(ai, item.protectedText, 12_000);
   }
   if (protectedOut) {
-    const restored = polishChinese(restoreTerms(protectedOut, item.terms));
+    const restored = repairNumbers(item.source, polishChinese(restoreTerms(protectedOut, item.terms)));
     const reason = validateTranslation(item.source, restored, item.terms);
     if (!reason) return restored;
     if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: protectedOut.slice(0, 120), reason });
@@ -342,10 +390,35 @@ async function translateOne(
   }
   const plainOut = await runSync(ai, item.source);
   if (plainOut) {
-    const polished = polishChinese(plainOut);
+    const polished = repairNumbers(item.source, polishChinese(plainOut));
     const reason = validateTranslation(item.source, polished, item.terms);
     if (!reason) return polished;
     if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: plainOut.slice(0, 120), reason: `plain:${reason}` });
+  }
+  /* 第三级：分段翻译（长标题/口号整句常被机翻留英文尾巴，分段后逐段更易译全） */
+  const segments = item.source.split(/(?<=[.:;!?])\s+/).filter((s) => s.trim().length > 1);
+  if (segments.length > 1) {
+    const parts: string[] = [];
+    let segOk = true;
+    for (const seg of segments) {
+      if (!needsTranslation(seg)) {
+        parts.push(seg);
+        continue;
+      }
+      const segProt = protectTerms(seg);
+      const segOut = await runSync(ai, segProt.text, 12_000);
+      if (!segOut) {
+        segOk = false;
+        break;
+      }
+      parts.push(repairNumbers(seg, polishChinese(restoreTerms(segOut, segProt.terms))));
+    }
+    if (segOk) {
+      const joined = polishChinese(parts.join(item.source.includes(":") ? "：" : "。"));
+      const reason = validateTranslation(item.source, joined, item.terms);
+      if (!reason) return joined;
+      if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: joined.slice(0, 120), reason: `segment:${reason}` });
+    }
   }
   return null;
 }
@@ -403,7 +476,7 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
   for (const item of items) {
     const raw = batchResults.get(item.idx);
     if (raw) {
-      const restored = polishChinese(restoreTerms(raw, item.terms));
+      const restored = repairNumbers(item.source, polishChinese(restoreTerms(raw, item.terms)));
       const reason = validateTranslation(item.source, restored, item.terms);
       if (!reason) {
         results[item.idx] = restored;
