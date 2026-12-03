@@ -2009,34 +2009,25 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
 }
 
 /**
- * 清理失效条目：本轮成功抓到数据的厂商，其旧轮次 scan 条目（updated_at 早于本轮开始）
- * 视为已从来源消失，删除之——但带用户状态/收藏的条目与种子条目永不删除，
- * 已清除（cleared）条目保留行以防复活（读取时过滤）。
+ * 条目保留规则（2026-12-03 终验修复）：扫描本轮未重新抓到的存量条目不得删除。
+ * 列表页提取每轮只返回子集（提取波动/单页失败），旧逻辑把「未抓到」误判为
+ * 「已从来源消失」而删行，导致 Claude Opus 5.5 等条目被误删、删后重入库 id churn。
+ * 现在仅在以下情形删除：
+ * - 新闻事件日期已过期（>30 天）且无用户状态/收藏；
+ * - 同事件被更新条目明确取代 —— 由 mergeDuplicateRows 合并处理，不在此删；
+ * - 内容垃圾（帮助中心目录/空摘要）—— 由 repair 的内容规则处理，不在此删。
+ * 福利条目过期由 expires_at/expired 标记在读取时呈现，不在此删行。
  */
-async function cleanupStaleRows(env: Env, runStartedAt: number): Promise<void> {
-  const { results: vendors } = await env.DB.prepare(
-    `SELECT DISTINCT vendor_id FROM (
-       SELECT vendor_id FROM deals WHERE updated_at >= ?
-       UNION SELECT vendor_id FROM news_items WHERE updated_at >= ?
-     )`,
+async function cleanupStaleRows(env: Env, _runStartedAt: number): Promise<void> {
+  const cutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+  await env.DB.prepare(
+    `DELETE FROM news_items WHERE origin='scan'
+     AND event_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND event_date < ?
+     AND id NOT IN (SELECT item_id FROM item_states WHERE item_type='news')
+     AND id NOT IN (SELECT item_id FROM favorites WHERE item_type='news')`,
   )
-    .bind(runStartedAt, runStartedAt)
-    .all<{ vendor_id: string }>();
-  if (!vendors.length) return;
-  const ids = vendors.map((v) => v.vendor_id);
-  const ph = ids.map(() => "?").join(",");
-  await env.DB.batch([
-    env.DB.prepare(
-      `DELETE FROM deals WHERE vendor_id IN (${ph}) AND origin='scan' AND updated_at < ?
-       AND id NOT IN (SELECT item_id FROM item_states WHERE item_type='deal')
-       AND id NOT IN (SELECT item_id FROM favorites WHERE item_type='deal')`,
-    ).bind(...ids, runStartedAt),
-    env.DB.prepare(
-      `DELETE FROM news_items WHERE vendor_id IN (${ph}) AND origin='scan' AND updated_at < ?
-       AND id NOT IN (SELECT item_id FROM item_states WHERE item_type='news')
-       AND id NOT IN (SELECT item_id FROM favorites WHERE item_type='news')`,
-    ).bind(...ids, runStartedAt),
-  ]);
+    .bind(cutoff)
+    .run();
 }
 
 /* ---------------- 扫描会话与调度（4 组链式） ---------------- */
