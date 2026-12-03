@@ -2193,8 +2193,8 @@ export async function repairStoredData(
     if (needsTranslation(st.title)) tjobs.push({ key: `n${st.id}:title:${hashOf(st.oTitle)}`, type: "news", id: st.id, field: "title", original: st.oTitle });
     if (needsTranslation(st.summary)) tjobs.push({ key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
   }
-  const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 3);
-  const capped = runnable.slice(0, 24);
+  const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 6);
+  const capped = runnable.slice(0, 12);
   if (capped.length) {
     const out = await translateTexts(env, capped.map((j) => j.original));
     collectDebug(out.debug, out.method);
@@ -2244,7 +2244,7 @@ export async function repairStoredData(
   /* 剩余量：清洗未跑完 + 仍有可重试的未译展示字段的行 */
   let translationRemaining = 0;
   const fieldLeft = (display: string, key: string): boolean =>
-    needsTranslation(display) && (tAttempts[key] ?? 0) < 3;
+    needsTranslation(display) && (tAttempts[key] ?? 0) < 6;
   for (const st of dealState.values()) {
     if (
       fieldLeft(st.title, `d${st.id}:title:${hashOf(st.oTitle)}`) ||

@@ -38,10 +38,10 @@ export interface TranslateOutcome {
 const MODEL = "@cf/meta/m2m100-1.2b";
 const BATCH_MAX_ITEMS = 24;
 const BATCH_MAX_CHARS = 6_000;
-const BATCH_POLL_MS = 700;
-const BATCH_TIMEOUT_MS = 18_000;
+const BATCH_POLL_MS = 1_000;
+const BATCH_TIMEOUT_MS = 30_000;
 const SYNC_TIMEOUT_MS = 9_000;
-const SYNC_CONCURRENCY = 4;
+const SYNC_CONCURRENCY = 3;
 
 /* ---------------- 语言判定 ---------------- */
 
@@ -253,9 +253,16 @@ function validateTranslation(source: string, translated: string, terms: string[]
   const han = (out.match(HAN_RE) ?? []).length;
   if (han < 2) return "han<2";
   if (out.length > Math.max(400, source.length * 3)) return "too-long";
-  /* 数字/金额不得丢失（允许千分位、全角与前导零差异） */
+  /* 数字/金额不得丢失（允许千分位、全角与前导零差异）；
+     关键数字（金额/百分比/小数/四位年份）丢失必判失败；单个普通整数被机翻
+     语义化（如 72 小时→三天、NVL72 型号尾数）放行，避免整字段陪葬 */
   const outNums = new Set(numberTokens(out));
-  for (const n of new Set(numberTokens(source))) if (!outNums.has(n)) return `number-lost:${n}`;
+  const missing = [...new Set(numberTokens(source))].filter((n) => !outNums.has(n));
+  const isCritical = (n: string): boolean =>
+    n.includes(".") || n.length >= 4 || source.includes(`$${n}`) || source.includes(`${n}%`) || source.includes(`${n} %`);
+  const critMissing = missing.filter(isCritical);
+  if (critMissing.length) return `number-lost:${critMissing[0]}`;
+  if (missing.length > 1) return `number-lost:${missing[0]}`;
   /* 受保护专有名词必须仍在（大小写不敏感）；国家/地区缩略词允许中文等价译名 */
   const TERM_EQUIV: Record<string, string[]> = { UK: ["英国"], US: ["美国"], USA: ["美国"], EU: ["欧盟"] };
   const lower = out.toLowerCase();
@@ -380,10 +387,12 @@ async function translateOne(
     await sleep(600);
     protectedOut = await runSync(ai, item.protectedText, 12_000);
   }
+  let lastReason = "";
   if (protectedOut) {
     const restored = repairNumbers(item.source, polishChinese(restoreTerms(protectedOut, item.terms)));
     const reason = validateTranslation(item.source, restored, item.terms);
     if (!reason) return restored;
+    lastReason = reason;
     if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: protectedOut.slice(0, 120), reason });
   } else if (debug.length < 3) {
     debug.push({ source: item.source.slice(0, 80), raw: "", reason: "sync-no-output" });
@@ -393,11 +402,12 @@ async function translateOne(
     const polished = repairNumbers(item.source, polishChinese(plainOut));
     const reason = validateTranslation(item.source, polished, item.terms);
     if (!reason) return polished;
+    lastReason = reason;
     if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: plainOut.slice(0, 120), reason: `plain:${reason}` });
   }
-  /* 第三级：分段翻译（长标题/口号整句常被机翻留英文尾巴，分段后逐段更易译全） */
+  /* 第三级：分段翻译（仅英文残留时启用，省子请求；长标题/口号整句常被机翻留英文尾巴） */
   const segments = item.source.split(/(?<=[.:;!?])\s+/).filter((s) => s.trim().length > 1);
-  if (segments.length > 1) {
+  if (segments.length > 1 && lastReason.includes("en-clause")) {
     const parts: string[] = [];
     let segOk = true;
     for (const seg of segments) {
