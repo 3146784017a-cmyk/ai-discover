@@ -257,6 +257,7 @@ const BYLINE_RE =
 function isBoilerplate(s: string): boolean {
   if (BOILERPLATE_RE.test(s)) return true;
   if (BYLINE_RE.test(s.trim())) return true;
+  if (looksLikeNav(s)) return true;
   if (s.length <= 90 && /\b(january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}, \d{4}\s+by\s+/i.test(s)) return true;
   if (/\b\d+\s*minute read\b/i.test(s)) return true;
   if (s.length < 60) {
@@ -516,6 +517,7 @@ function stripTitleSuffix(t: string): string {
   let out = t.trim();
   const pipe = out.indexOf(" | ");
   if (pipe >= 12) out = out.slice(0, pipe).trim();
+  out = out.replace(/\s+(back to changelog|back|返回)\s*$/i, "").trim();
   out = out.replace(/\s*[-—]\s*[^-—]{2,40}\b(changelog|blog|news|newsroom|research|docs|documentation)\s*$/i, "").trim();
   out = out.replace(/\s*[-—]\s*(back|返回)\s*$/i, "").trim();
   return out;
@@ -648,6 +650,7 @@ function pickSummary(title: string, candidates: string[], max = 220): string {
  * 以标题为前缀开头的完整首句补全（≤120 词边界）。
  */
 function completeTitleFromSegs(title: string, segs: string[]): string {
+  if (!looksTruncatedTitle(title) && title.length < 40) return title;
   const core = titleCore(title);
   const norm = (x: string) => x.toLowerCase().replace(/[\s\p{P}]/gu, "");
   const prefix = norm(core).slice(0, 30);
@@ -1580,17 +1583,8 @@ export async function processScanGroup(
   if (allDone) {
     await cleanupStaleRows(env, fresh.started_at);
     await mergeDuplicateRows(env);
-    /* 扫描收尾自动修复：按当前清洗规则回刷本轮入库行（补摘要/标题/价值标签），
-       最多 8 批 × 12 行，避免每日扫描后脏数据回潮 */
-    try {
-      await setMeta(env, "repair_attempted", "[]");
-      for (let i = 0; i < 16; i++) {
-        const r = await repairStoredData(env, 12);
-        if (!r.remaining) break;
-      }
-    } catch {
-      // 修复失败不影响扫描完成状态
-    }
+    /* 先标记扫描完成（前端立即退出扫描态），再在后台回刷修复，
+       修复耗时不阻塞扫描完成状态 */
     await setMeta(env, "last_scan_at", String(Date.now()));
     await setMeta(env, "scan_in_progress", "0");
     await env.DB.prepare(
@@ -1598,6 +1592,15 @@ export async function processScanGroup(
     )
       .bind(Date.now(), runId)
       .run();
+    try {
+      await setMeta(env, "repair_attempted", "[]");
+      for (let i = 0; i < 10; i++) {
+        const r = await repairStoredData(env, 12);
+        if (!r.remaining) break;
+      }
+    } catch {
+      // 修复失败不影响扫描完成状态
+    }
     return;
   }
   const nextGroup = fresh.expected.find((k) => !done.includes(k));
@@ -1648,6 +1651,7 @@ function rowNeedsRepair(title: string, summary: string, valueLabel: string | nul
   if (/\s[，。；：、！？]/.test(title + summary)) return true;
   if (summary && /[，、；：,;:]$/.test(summary.trim())) return true;
   if (summary && summary.trim().length < 25) return true;
+  if (summary && looksLikeNav(summary)) return true;
   return false;
 }
 
@@ -1731,7 +1735,7 @@ export async function repairStoredData(
     let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(r.title))));
     let description = pickSummary(title, [r.description ?? "", r.evidence ?? ""]);
     let valueLabel = r.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${r.eligibility ?? ""}`);
-    if ((looksTruncatedTitle(title) || !description || !valueLabel) && r.source_url) {
+    if ((looksTruncatedTitle(title) || !description || !valueLabel || (title.length >= 35 && /[a-z]$/.test(title))) && r.source_url) {
       const d = await fetchDetail(r.source_url);
       title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
       description = pickSummary(title, [r.description ?? "", ...d.segs]) || description;
@@ -1760,7 +1764,7 @@ export async function repairStoredData(
     remaining--;
     let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(r.title))));
     let summary = pickSummary(title, [r.summary ?? "", r.evidence ?? ""]);
-    if ((looksTruncatedTitle(title) || !summary) && r.source_url) {
+    if ((looksTruncatedTitle(title) || !summary || (title.length >= 35 && /[a-z]$/.test(title))) && r.source_url) {
       const d = await fetchDetail(r.source_url);
       title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
       summary = pickSummary(title, [r.summary ?? "", ...d.segs]) || summary;

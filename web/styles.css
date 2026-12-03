@@ -108,8 +108,8 @@ img, svg { display: block; vertical-align: middle; }
 }
 .section-title { font-size: 21px; font-weight: 700; letter-spacing: -0.018em; line-height: 1.3; }
 /* 今日精选标题行（与空间版一致）：整行蓝色小字「今日精选 · 编辑推荐」 */
-.featured-head { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; color: var(--link); }
-.featured-head-main { color: var(--link); }
+.featured-head { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.35; color: var(--text); }
+.featured-head-main { color: var(--text); }
 .featured-head-sub { color: var(--link); }
 .card-title { font-size: 16.5px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.4; }
 .body-text { font-size: 14.5px; font-weight: 400; line-height: 1.55; }

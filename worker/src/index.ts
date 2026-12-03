@@ -550,21 +550,18 @@ const SCAN_STALE_MS = 10 * 60 * 1000;
  * 返回保留行与被合并 key → 保留 key 的映射（订阅状态随之迁移）。
  */
 function dedupeResetRows(rows: Record<string, unknown>[]): { kept: Record<string, unknown>[]; remap: Map<string, string> } {
-const parent = rows.map((_, i) => i);
-const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-for (let i = 0; i < rows.length; i++) {
-for (let j = i + 1; j < rows.length; j++) {
-if (sameResetProduct(String(rows[i].service ?? ""), String(rows[j].service ?? ""))) {
-parent[find(j)] = find(i);
-}
-}
-}
-const clusters = new Map<number, Record<string, unknown>[]>();
-rows.forEach((r, i) => {
-const root = find(i);
-if (!clusters.has(root)) clusters.set(root, []);
-clusters.get(root)!.push(r);
-});
+  /* 非传递合并：只与簇代表（首行）比对，避免桥接行把多个产品簇连成一簇；
+     跨厂商只在服务名特征词完全一致时合并（GitHub Copilot ↔ Microsoft Copilot 由写入侧匹配处理） */
+  const clusters: Record<string, unknown>[][] = [];
+  for (const r of rows) {
+    const hit = clusters.find((c) => {
+      const rep = c[0];
+      if (String(rep.vendor_id ?? "") !== String(r.vendor_id ?? "")) return false;
+      return sameResetProduct(String(rep.service ?? ""), String(r.service ?? ""));
+    });
+    if (hit) hit.push(r);
+    else clusters.push([r]);
+  }
 const kept: Record<string, unknown>[] = [];
 const remap = new Map<string, string>();
 for (const cluster of clusters.values()) {
