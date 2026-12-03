@@ -775,6 +775,8 @@ function polishZhText(s: string): string {
     .replace(/他的点(?=[如何发现分享在会就也都])/g, "他的 Dots")
     .replace(/和点(?=[。．，,）)])/g, "和 Dots")
     .replace(/一个巢/g, "Leave a Nest")
+    .replace(/承包商充分行使/g, "承销商充分行使")
+    .replace(/承包商购买/g, "承销商购买")
     .replace(/([A-Za-z]),([A-Z])/g, "$1, $2");
   out = stripSummaryTail(out);
   out = out.replace(/[，、；：,;:]+(?=…?$)/, "").trim();
@@ -1626,6 +1628,9 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         if (cluster.length <= 1) continue;
         const best = [...cluster].sort(
           (a, b) =>
+            /* 保留行优先标题完整者：半截标题（英文残词/中文残缺结尾）降权 */
+            Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
+              Number(!(looksTruncatedTitle(a.original_title || a.title) || zhTitleFragment(a.title))) ||
             ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
             a.discovered_at - b.discovered_at ||
             a.id - b.id,
@@ -1789,8 +1794,10 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       if (cluster.length <= 1) continue;
       const best = [...cluster].sort(
         (a, b) =>
-          /* 保留行优先已译中文的展示标题（避免合并后整卡回英文再重译） */
+          /* 保留行优先已译中文的展示标题（避免合并后整卡回英文再重译），且标题完整者优先于半截标题 */
           Number(hanCount(b.title) >= 2) - Number(hanCount(a.title) >= 2) ||
+          Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
+            Number(!(looksTruncatedTitle(a.original_title || a.title) || zhTitleFragment(a.title))) ||
           ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
           a.discovered_at - b.discovered_at ||
           a.id - b.id,
@@ -2062,6 +2069,15 @@ function looksTruncatedTitle(t: string): boolean {
   return last.length <= 4;
 }
 
+/** 中文展示标题半截判定：以虚词/残缺短语结尾（如「宣布关闭其初始公众」） */
+function zhTitleFragment(t: string): boolean {
+  const s = (t ?? "").trim();
+  if (s.length < 10 || !/[\u3400-\u9fff]/.test(s)) return false;
+  if (/[。！？.!?…」”）)]$/.test(s)) return false;
+  if (/(初始公众|初始公开|初始|提议的|关闭其|宣布其|推出其|发布其|介绍其|扩大其|完成其|启动其|开始其|进行其|通过其|使用其|利用其|基于其|针对其|围绕其|关于其|对于其|为了其|由于其|因为其)$/.test(s)) return true;
+  return /(其|该|本|这|那|此|之|的|了|将|为|与|和|在|对|从|向|被|把|以|及|或|而|并|且)$/.test(s);
+}
+
 /** 半截标题兜底：切掉残词并去掉尾随介词/连词，补省略号标明截断（终验 #11） */
 function trimTitleTail(t: string): string {
   let out = t.replace(/\s+\S+$/, "").trim();
@@ -2235,11 +2251,11 @@ export async function repairStoredData(
   /* 清洗判定走原文：英文清洗启发式只对原文成立，中文译文不能触发重洗 */
   const todoDeals = dealRowsDeduped.filter((r) => {
     const st = dealState.get(r.id)!;
-    return !attempted.has(`d${r.id}`) && rowNeedsRepair(st.oTitle, st.oDesc, st.value_label);
+    return !attempted.has(`d${r.id}`) && (rowNeedsRepair(st.oTitle, st.oDesc, st.value_label) || zhTitleFragment(st.title));
   });
   const todoNews = newsRowsDeduped.filter((r) => {
     const st = newsState.get(r.id)!;
-    return !attempted.has(`n${r.id}`) && (rowNeedsRepair(st.oTitle, st.oSummary, null) || !st.oSummary.trim());
+    return !attempted.has(`n${r.id}`) && (rowNeedsRepair(st.oTitle, st.oSummary, null) || !st.oSummary.trim() || zhTitleFragment(st.title));
   });
 
   const fetchDetail = async (url: string): Promise<{ title: string | null; segs: string[] }> => {
@@ -2441,9 +2457,9 @@ export async function repairStoredData(
     ["Voxtral Transcribe 3", "Voxtral Transcribe 3：技术内幕"],
   ];
   let t2sFixed = 0;
-  /* 原文被截断（带省略号）时，中文展示标题同步补省略号，不裸结尾（终验 #11） */
+  /* 原文被截断（带省略号）或中文标题本身半截时，展示标题补省略号，不裸结尾（终验 #11） */
   const titleEllipsis = (display: string, original: string): string =>
-    original.trim().endsWith("…") && display.trim() && !/[。！？.!?…」”）)]$/.test(display.trim())
+    (original.trim().endsWith("…") || zhTitleFragment(display)) && display.trim() && !/[。！？.!?…」”）)]$/.test(display.trim())
       ? `${display.trim()}…`
       : display;
   for (const st of dealState.values()) {
