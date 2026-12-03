@@ -2194,7 +2194,7 @@ export async function repairStoredData(
     if (needsTranslation(st.summary)) tjobs.push({ key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
   }
   const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 6);
-  const capped = runnable.slice(0, 12);
+  const capped = runnable.slice(0, 8);
   if (capped.length) {
     const out = await translateTexts(env, capped.map((j) => j.original));
     collectDebug(out.debug, out.method);

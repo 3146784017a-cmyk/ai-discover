@@ -38,8 +38,10 @@ export interface TranslateOutcome {
 const MODEL = "@cf/meta/m2m100-1.2b";
 const BATCH_MAX_ITEMS = 24;
 const BATCH_MAX_CHARS = 6_000;
-const BATCH_POLL_MS = 1_000;
-const BATCH_TIMEOUT_MS = 30_000;
+/* 子请求预算（Workers 免费版单次调用 50 上限）：批量轮询是子请求大户，
+   轮询间隔拉到 3s、总超时 21s，单次批量最多约 8 个子请求 */
+const BATCH_POLL_MS = 3_000;
+const BATCH_TIMEOUT_MS = 21_000;
 const SYNC_TIMEOUT_MS = 9_000;
 const SYNC_CONCURRENCY = 3;
 
@@ -307,20 +309,13 @@ function extractTranslatedText(raw: unknown): string | null {
 }
 
 async function runSync(ai: AiBindingLike, text: string, timeoutMs: number = SYNC_TIMEOUT_MS): Promise<string | null> {
-  const attempts: Record<string, string>[] = [
-    { text, source_lang: "en", target_lang: "zh" },
-    { text, source_lang: "english", target_lang: "chinese" },
-  ];
-  for (const input of attempts) {
-    try {
-      const raw = await withTimeout(ai.run(MODEL, input), timeoutMs);
-      const out = extractTranslatedText(raw);
-      if (out) return out;
-    } catch {
-      // 语言代码形式不被接受时换一种再试；其余错误也走同一兜底
-    }
+  /* 单次尝试省子请求；en/zh 语言代码已被线上验证可用 */
+  try {
+    const raw = await withTimeout(ai.run(MODEL, { text, source_lang: "en", target_lang: "zh" }), timeoutMs);
+    return extractTranslatedText(raw);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 /* 兜底通道：MyMemory / LibreTranslate 公共实例（Workers AI 当日 Neurons 额度耗尽时启用；
@@ -452,12 +447,9 @@ async function translateOne(
   item: BatchItem,
   debug: { source: string; raw: string; reason: string }[],
 ): Promise<string | null> {
-  /* 保护版（Workers AI 同步 → MyMemory 兜底）→ 无保护版（同序），逐级校验 */
+  /* 子请求预算优先：保护版同步一次 → 无输出走兜底通道；校验不过才走无保护版 */
   let protectedOut = await runSync(ai, item.protectedText);
-  if (!protectedOut) {
-    await sleep(600);
-    protectedOut = await runSync(ai, item.protectedText, 12_000);
-  }
+  const syncWorked = protectedOut != null;
   if (!protectedOut) protectedOut = await runFallback(item.protectedText);
   let lastReason = "";
   if (protectedOut) {
@@ -469,7 +461,8 @@ async function translateOne(
   } else if (debug.length < 3) {
     debug.push({ source: item.source.slice(0, 80), raw: "", reason: `sync-no-output+fb:${lastFallbackError || "none"}` });
   }
-  let plainOut = await runSync(ai, item.source);
+  /* 同步通道可用时无保护版也走同步；同步已无输出时直接走兜底，不再白烧子请求 */
+  let plainOut = syncWorked ? await runSync(ai, item.source) : null;
   if (!plainOut) plainOut = await runFallback(item.source);
   if (plainOut) {
     const polished = repairNumbers(item.source, polishChinese(plainOut));
