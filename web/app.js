@@ -3545,12 +3545,13 @@ function toggleFold(kind) {
     renderTabContent();
     return;
   }
+  busyAdd(`fold-${token}`);
   if (expanding) {
     const fromH = listEl.getBoundingClientRect().height;
     state[key] = true;
     renderTabContent();
     const el = document.querySelector(`[data-fold-list="${kind}"]`);
-    if (!el || token !== foldAnimSeq) return;
+    if (!el || token !== foldAnimSeq) { busyDel(`fold-${token}`); return; }
     /* 克隆实测展开自然高（不受 content-visibility 估算影响）；
        量不到时回退到强制可见后的实测 */
     el.classList.add("is-fold-anim");
@@ -3563,6 +3564,7 @@ function toggleFold(kind) {
         );
       });
       el.classList.remove("is-fold-anim");
+      busyDel(`fold-${token}`);
       return;
     }
     /* 先把高度钉在折叠高并强制布局，下一帧再启动 WAAPI：
@@ -3572,8 +3574,7 @@ function toggleFold(kind) {
     void el.offsetHeight;
     const duration = Math.min(720, Math.max(480, 320 + (toH - fromH) * 0.09));
     requestAnimationFrame(() => {
-      if (token !== foldAnimSeq) return;
-      busyAdd(`fold-${token}`);
+      if (token !== foldAnimSeq || !el.isConnected) { busyDel(`fold-${token}`); return; }
       const anim = el.animate(
         [{ height: `${fromH}px` }, { height: `${toH}px` }],
         { duration, easing: "cubic-bezier(0.4,0,0.2,1)", fill: "forwards" }
@@ -3614,8 +3615,13 @@ function toggleFold(kind) {
     void listEl.offsetHeight;
     const duration = Math.min(760, Math.max(460, 320 + (fromH - toH) * 0.1));
     requestAnimationFrame(() => {
-      if (token !== foldAnimSeq) return;
-      busyAdd(`fold-${token}`);
+      if (token !== foldAnimSeq) { busyDel(`fold-${token}`); return; }
+      if (!listEl.isConnected) {
+        busyDel(`fold-${token}`);
+        state[key] = false;
+        renderTabContent();
+        return;
+      }
       const anim = listEl.animate(
         [{ height: `${fromH}px` }, { height: `${toH}px` }],
         { duration, easing: "cubic-bezier(0.4,0,0.2,1)", fill: "forwards" }
