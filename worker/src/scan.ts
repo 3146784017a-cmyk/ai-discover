@@ -1265,7 +1265,13 @@ export async function scanVendor(vendor: VendorDef): Promise<VendorResult> {
   /* 新闻入库门槛：无实质摘要的条目（帮助中心目录/文章列表链接等）不入库；
      标题命中帮助/目录类垃圾模式直接丢弃（扩源后帮助页只供福利提取） */
   const NEWS_JUNK_TITLE = /\d+\s*篇文章|帮助中心|首页$|FAQs?$|登入|登录帐户|取消.*订阅|如何获得支持|开始使用|释放笔记|release notes|付款计划|帐户\s*&\s*登录|隐私与数据|订阅计划和收费|桌面应用程序|连接器与集成/i;
-  result.news = result.news.filter((n) => n.summary.trim().length >= 25 && !NEWS_JUNK_TITLE.test(n.title));
+  const isHelpUrl = (u: string): boolean => {
+    try {
+      const x = new URL(u);
+      return /^(help|support)\./i.test(x.hostname) || /\/(help|support|hc)\//i.test(x.pathname);
+    } catch { return false; }
+  };
+  result.news = result.news.filter((n) => n.summary.trim().length >= 25 && !NEWS_JUNK_TITLE.test(n.title) && !isHelpUrl(n.sourceUrl));
   if (vendor.newsFilter) {
     const f = new RegExp(vendor.newsFilter, "i");
     result.news = result.news.filter((n) => f.test(`${n.title} ${n.summary}`));
@@ -2337,10 +2343,16 @@ export async function repairStoredData(
       fixed.push(`news-junk#${r.id} ${r.title.slice(0, 40)}`);
     }
     const { results: junkTitled } = await env.DB.prepare(
-      "SELECT id, title, dedupe_key FROM news_items",
-    ).all<{ id: number; title: string; dedupe_key: string }>();
+      "SELECT id, title, dedupe_key, source_url FROM news_items",
+    ).all<{ id: number; title: string; dedupe_key: string; source_url: string }>();
+    const isHelp = (u: string): boolean => {
+      try {
+        const x = new URL(u);
+        return /^(help|support)\./i.test(x.hostname) || /\/(help|support|hc)\//i.test(x.pathname);
+      } catch { return false; }
+    };
     for (const r of junkTitled) {
-      if (/^(seed|import):/.test(r.dedupe_key ?? "") || !JUNK.test(r.title)) continue;
+      if (/^(seed|import):/.test(r.dedupe_key ?? "") || (!JUNK.test(r.title) && !isHelp(r.source_url ?? ""))) continue;
       await env.DB.prepare("DELETE FROM news_items WHERE id=?").bind(r.id).run();
       await env.DB.prepare("DELETE FROM item_states WHERE item_type='news' AND item_id=?").bind(r.id).run();
       await env.DB.prepare("DELETE FROM favorites WHERE item_type='news' AND item_id=?").bind(r.id).run();
