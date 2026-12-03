@@ -38,8 +38,8 @@ import { VENDORS} from "./sources";
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS vendors (id TEXT PRIMARY KEY, name TEXT NOT NULL, brand_color TEXT NOT NULL, homepage TEXT, created_at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS deals (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'free_credit', description TEXT NOT NULL DEFAULT '', value_label TEXT NOT NULL DEFAULT '', eligibility TEXT NOT NULL DEFAULT '', claim_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', deadline_ms INTEGER, points INTEGER NOT NULL DEFAULT 10, has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, verified_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS news_items (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'normal', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS deals (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT NOT NULL, title TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'free_credit', description TEXT NOT NULL DEFAULT '', value_label TEXT NOT NULL DEFAULT '', eligibility TEXT NOT NULL DEFAULT '', original_title TEXT NOT NULL DEFAULT '', original_description TEXT NOT NULL DEFAULT '', original_eligibility TEXT NOT NULL DEFAULT '', claim_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', deadline_ms INTEGER, points INTEGER NOT NULL DEFAULT 10, has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, verified_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS news_items (id INTEGER PRIMARY KEY AUTOINCREMENT, vendor_id TEXT, title TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', original_title TEXT NOT NULL DEFAULT '', original_summary TEXT NOT NULL DEFAULT '', level TEXT NOT NULL DEFAULT 'normal', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', evidence TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL DEFAULT '', has_update INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan', dedupe_key TEXT NOT NULL UNIQUE, discovered_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS reset_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, vendor_id TEXT NOT NULL, service TEXT NOT NULL, plan TEXT NOT NULL DEFAULT '', rule_text TEXT NOT NULL, cycle TEXT NOT NULL, tz TEXT NOT NULL DEFAULT 'Asia/Shanghai', check_url TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', source_name TEXT NOT NULL DEFAULT '', verified_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS item_states (item_type TEXT NOT NULL, item_id INTEGER NOT NULL, state TEXT NOT NULL, state_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_type, item_id));
 CREATE TABLE IF NOT EXISTS favorites (item_type TEXT NOT NULL, item_id INTEGER NOT NULL, PRIMARY KEY (item_type, item_id));
@@ -121,6 +121,30 @@ if (!snames.has("current_group")) await env.DB.exec("ALTER TABLE scan_runs ADD C
 if (!snames.has("trigger")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'manual';");
 if (!snames.has("error")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN error TEXT;");
 if (!snames.has("finished_at")) await env.DB.exec("ALTER TABLE scan_runs ADD COLUMN finished_at INTEGER;");
+}
+// 中文展示改造：原文列（去重/清洗以原文为准，展示列存中文译文）
+const dcols2 = await env.DB.prepare("PRAGMA table_info(deals)").all<{ name: string}>();
+const dnames2 = new Set(dcols2.results.map((c) => c.name));
+if (dnames2.size) {
+for (const col of ["original_title", "original_description", "original_eligibility"]) {
+if (!dnames2.has(col)) await env.DB.exec(`ALTER TABLE deals ADD COLUMN ${col} TEXT NOT NULL DEFAULT '';`);
+}
+await env.DB.batch([
+env.DB.prepare("UPDATE deals SET original_title=title WHERE original_title=''"),
+env.DB.prepare("UPDATE deals SET original_description=description WHERE original_description=''"),
+env.DB.prepare("UPDATE deals SET original_eligibility=eligibility WHERE original_eligibility=''"),
+]);
+}
+const ncols2 = await env.DB.prepare("PRAGMA table_info(news_items)").all<{ name: string}>();
+const nnames2 = new Set(ncols2.results.map((c) => c.name));
+if (nnames2.size) {
+for (const col of ["original_title", "original_summary"]) {
+if (!nnames2.has(col)) await env.DB.exec(`ALTER TABLE news_items ADD COLUMN ${col} TEXT NOT NULL DEFAULT '';`);
+}
+await env.DB.batch([
+env.DB.prepare("UPDATE news_items SET original_title=title WHERE original_title=''"),
+env.DB.prepare("UPDATE news_items SET original_summary=summary WHERE original_summary=''"),
+]);
 }
 // 厂商 ID 改名（与空间版 key 对齐）
 for (const [oldId, newId] of Object.entries(VENDOR_ID_RENAMES)) {
@@ -213,27 +237,26 @@ points: 10,
 },
 ];
 
+/* 与空间版 28 条 reset_rules 逐条对齐（计划级粒度，2026-12-03 同步） */
 const SEED_RESETS = [
 {
 key: "chatgpt-codex-plus-window",
 vendor_id: "openai",
 service: "ChatGPT / Codex",
-plan: "Plus",
-rule_text:
-"5 小时窗口与每周额度双重限制，两个窗口都要有余量才能继续用。2026 年 12 月起 Plus/Pro 的 ChatGPT 与 Codex 合并为一份共享额度。在 Codex CLI 输入 /status，或到 设置 → 用量 查看剩余额度和重置时间——以你账号页显示为准。",
+plan: "Plus / Pro / Business",
+rule_text: "2026 年 12 月起 Plus/Pro/Business 的 Chat 高级推理、Work 与 Codex 合并为一份共享 token 额度（标准 Instant 聊天在池外），聊得多 Codex 就少。仍保留 5 小时窗口与每周上限双重限制。全球重置已于 2026-12-01 约 16:00 PST 回满（global 不等于每个账户/每项额度，以 Settings>Usage 实际回满为准；重置会顺延下次刷新时间）。到 设置 → 用量 或 Codex /status 查看剩余额度与重置时间。",
 cycle: "rolling_5h",
 tz: "Asia/Shanghai",
-check_url: "https://chatgpt.com/codex/settings/usage",
-source_url: "https://standardcompute.com/codex-usage-limits",
-source_name: "Standard Compute（引 OpenAI 官方文档，2026-11-18 核查）",
+check_url: "",
+source_url: "https://news.littlewolflabs.com/posts/2026-12-01-morning-digest",
+source_name: "Littlewolf Labs（2026-12-01）",
 },
 {
 key: "claude-session-weekly",
 vendor_id: "anthropic",
 service: "Claude",
 plan: "Free / Pro / Max",
-rule_text:
-"会话额度每 5 小时重置（从你开始用一段新会话起算），同时还有每周上限；Free、Pro、Max 都有，只是数值不同。5 小时窗口是滚动的，没有固定钟点，看 Claude 里提示的重置时间为准。",
+rule_text: "会话额度每 5 小时重置（从你开始用一段新会话起算），同时还有每周上限；Free、Pro、Max 都有，只是数值不同。5 小时窗口是滚动的，没有固定钟点，看 Claude 里提示的重置时间为准。",
 cycle: "rolling_5h",
 tz: "Asia/Shanghai",
 check_url: "https://claude.com/pricing?country=US",
@@ -245,8 +268,7 @@ key: "gemini-api-daily-quota",
 vendor_id: "google",
 service: "Gemini API 免费层",
 plan: "AI Studio / Developer API",
-rule_text:
-"免费额度按模型逐日计算、每日重置（太平洋时间午夜）；每个模型的每日请求上限不同，Flash 类模型通常更高。在 AI Studio 的用量页能看到各模型今天还剩多少。",
+rule_text: "免费额度按模型逐日计算、每日重置（太平洋时间午夜）；每个模型的每日请求上限不同，Flash 类模型通常更高。在 AI Studio 的用量页能看到各模型今天还剩多少。",
 cycle: "daily",
 tz: "America/Los_Angeles",
 check_url: "https://aistudio.google.com",
@@ -256,23 +278,21 @@ source_name: "Google AI 开发者论坛",
 {
 key: "cursor-monthly-quota",
 vendor_id: "cursor",
-service: "Cursor",
-plan: "Hobby / Pro",
-rule_text:
-"补全与请求额度按月计算、每月重置；免费层为 2000 次补全 + 50 次慢速请求。具体重置日以 Cursor 账户页显示为准。",
-cycle: "monthly",
+service: "Cursor / Grok Build",
+plan: "新计划 Free–Ultra",
+rule_text: "新计划用量池每周刷新、在 Grok Chat/Imagine/Voice/Grok Bot 与 Cursor/Grok Build 间共享，未用额度不结转（自 2026-10-12 生效，11-30 更名后延续）。旧 Hobby/Pro 等 legacy 计划保留双月池、按月重置。具体重置日以账户页显示为准。",
+cycle: "weekly",
 tz: "Asia/Shanghai",
 check_url: "https://cursor.com/pricing",
-source_url: "https://aisaastoolkit.com/blog/cursor-pricing-explained-2026",
-source_name: "AI SaaS Toolkit（2026-08 核查）",
+source_url: "https://codersera.com/blog/cursor-pricing-plans-spacex-grok-2026/",
+source_name: "CoderSera",
 },
 {
 key: "copilot-student-monthly",
 vendor_id: "github",
 service: "GitHub Copilot",
 plan: "Student",
-rule_text:
-"学生资格由 GitHub 每月复核；Copilot 的 AI Credits 与聊天/agent 用量按月发放，月初刷新。",
+rule_text: "学生资格由 GitHub 每月复核；Copilot 的 AI Credits 与聊天/agent 用量按月发放，月初刷新。",
 cycle: "monthly",
 tz: "Asia/Shanghai",
 check_url: "https://github.com/settings/copilot",
@@ -280,12 +300,47 @@ source_url: "https://docs.github.com/en/copilot/get-started/plans",
 source_name: "GitHub 官方文档",
 },
 {
+key: "glm-coding-plan-weekly-5-4",
+vendor_id: "zhipu",
+service: "GLM Coding Plan（智谱 Z.ai）",
+plan: "V2 / V3 / 团队版",
+rule_text: "2026-11-23 GLM-5.4 发布后，Coding Plan V2/V3/团队版用户使用 GLM-5.4 的周额度提升至 1.5 倍；有报道称 GLM-5.4 约消耗 GLM-5.3 的 2/3 credits。GLM-5.4 已向 Coding Plan 全量用户开放，API 待安全评估后开放。",
+cycle: "weekly",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://technode.com/2026/11/23/zhipu-rolls-out-glm-5-4-with-vision-and-million-token-context/",
+source_name: "TechNode（2026-11-23）",
+},
+{
+key: "google-antigravity-quota",
+vendor_id: "google",
+service: "Google Antigravity",
+plan: "Free / AI Plus / AI Pro / AI Ultra",
+rule_text: "常规刷新：AI Ultra 每 5 小时刷新（每周上限最高）；付费 AI Pro 每 5 小时刷新至每周上限；Free 与 AI Plus 每周刷新。Google 不公布具体额度数字，以用量页为准。2026-12-01 06:19 UTC 官方为全体用户做了一次性 Gemini 额度重置（第 18 次全局重置，无需领取）；同日 Gemini 3.8 Flash 与 Gemini 4 Argon 退出常规计划模型选择器（仅 Enterprise 保留），容量向 Neon 集中；常规计划现可用 Neon/Carbon/Hydrogen 与 Claude Opus/Sonnet 5.5（付费）。Antigravity 额度与 Gemini App/API 分开计算。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://9to5google.com/2026/12/01/google-antigravity-argon-flash/",
+source_name: "9to5Google（2026-12-01）",
+},
+{
+key: "perplexity-computer-weekly",
+vendor_id: "perplexity",
+service: "Perplexity Computer",
+plan: "Pro / Max",
+rule_text: "Computer credits 只支付 Computer 智能体任务，普通搜索不消耗。付费 Pro 无月度 credits，改为每周包含用量（逐步推送中，用量页只显示剩余百分比，官方未公布大小；促销/免费 Pro 不享）；Pro 另有一次性 4,000 credits 赠送（约 30 天过期）。Max 每月 10,000 credits。100 credits = $1。以账户 Usage 页为准。",
+cycle: "weekly",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://limitdigest.com/guides/perplexity-credits/",
+source_name: "LimitDigest（2026-12-01，据官方帮助中心）",
+},
+{
 key: "doubao-ark-daily-checkin",
 vendor_id: "doubao",
 service: "豆包大模型（火山方舟）",
 plan: "协作奖励计划",
-rule_text:
-"协作奖励计划每天可签到领取 200 万 tokens，按北京时间自然日 0 点重置、不累积，必须每天在控制台活动中心手动签到领取，不是自动发放。另：安心体验模式下每个模型另有 50 万 tokens 一次性免费额度，用完即停（不重置）。每日额度数字以火山方舟控制台显示为准。",
+rule_text: "协作奖励计划每天可签到领取 200 万 tokens，按北京时间自然日 0 点重置、不累积，必须每天在控制台活动中心手动签到领取，不是自动发放。另：安心体验模式下每个模型另有 50 万 tokens 一次性免费额度，用完即停（不重置）。每日额度数字以火山方舟控制台显示为准。",
 cycle: "daily",
 tz: "Asia/Shanghai",
 check_url: "",
@@ -297,8 +352,7 @@ key: "qwen-bailian-new-user-grant",
 vendor_id: "qwen",
 service: "通义千问（阿里云百炼）",
 plan: "新用户免费额度",
-rule_text:
-"一次性赠送、不重置：首次开通百炼后，每款模型各赠 100 万免费 tokens（70+ 款模型合计超 7000 万），自开通之日起 90 天内有效，各模型额度相互独立、用完或到期后自动转按量计费。建议开启「免费额度用完即停」避免意外扣费；剩余额度在百炼控制台「免费额度」页查看。",
+rule_text: "一次性赠送、不重置：首次开通百炼后，每款模型各赠 100 万免费 tokens（70+ 款模型合计超 7000 万），自开通之日起 90 天内有效，各模型额度相互独立、用完或到期后自动转按量计费。建议开启「免费额度用完即停」避免意外扣费；剩余额度在百炼控制台「免费额度」页查看。",
 cycle: "one_time",
 tz: "Asia/Shanghai",
 check_url: "",
@@ -310,13 +364,216 @@ key: "deepseek-new-user-grant",
 vendor_id: "deepseek",
 service: "DeepSeek 开放平台",
 plan: "新用户赠送额度",
-rule_text:
-"一次性赠送、不重置：新注册账号赠送约 500 万 tokens 免费额度（邮箱注册、无需实名），有效期约 30 天；不同批次赠送数字有调整，以平台「用量/余额」页显示为准。额度用完或过期后按量计费；网页/App 对话与 API 额度是两套体系。",
+rule_text: "一次性赠送、不重置：新注册账号赠送约 500 万 tokens 免费额度（邮箱注册、无需实名），有效期约 30 天；不同批次赠送数字有调整，以平台「用量/余额」页显示为准。额度用完或过期后按量计费；网页/App 对话与 API 额度是两套体系。",
 cycle: "one_time",
 tz: "Asia/Shanghai",
 check_url: "",
 source_url: "https://waynetalk.com/deepseek-volcano-zhipu-free-token/",
 source_name: "江狐説（2026-09 公开资料整理）",
+},
+{
+key: "openai-chatgpt-codex-shared-allowance",
+vendor_id: "openai",
+service: "ChatGPT与Codex",
+plan: "Plus/Pro/Business",
+rule_text: "12月起Plus/Pro/Business的ChatGPT与Codex共用同一token额度，Instant不计；Plus有5小时加周限额，Pro只有周额度。Usage页查剩余与重置。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://www.memorylake.ai/en/blogs/chatgpt-codex-shared-usage-limits",
+source_name: "MemoryLake引OpenAI帮助中心",
+},
+{
+key: "google-antigravity-custom-agent-quota-rollback",
+vendor_id: "google",
+service: "Antigravity",
+plan: "Free/Plus/Pro/Ultra",
+rule_text: "已回滚自定义Agent 4倍扣额（11-30确认，无需更新客户端）。11-30起Free/Plus下架Argon等5个模型，默认Hydrogen；Pro每5小时刷新加周上限。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://fathomzero.ai/ai-news/",
+source_name: "Fathom Zero",
+},
+{
+key: "openai-gpt62-usage-accounting-fix",
+vendor_id: "openai",
+service: "GPT-6.2用量",
+plan: "Plus/Pro/Business",
+rule_text: "11-26修正GPT-6.2计量错误，修正后Astra约快40%、Sol约快25%触限，不追溯收费。以Usage页为准。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://www.toolglade.com/blog/ai-news-week-of-2026-11-29",
+source_name: "ToolGlade",
+},
+{
+key: "openai-chatgpt-codex-shared-pool-2026-12",
+vendor_id: "openai",
+service: "ChatGPT Work / Codex",
+plan: "Plus / Pro / Business / Enterprise",
+rule_text: "2026年12月起 OpenAI 扩大共享用量池：ChatGPT Work 与 Codex 在付费计划上共用一个按 token 计量的用量额度，不再分开计算；日常刷新仍按个人计时（5小时或每周，视限额类型）。可在 ChatGPT Settings > Usage 查看剩余额度与刷新时间，额度用尽可等待刷新、升级计划或购买额外 credits。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://cryptobriefing.com/openai-global-reset-chatgpt-work-codex/",
+source_name: "CryptoBriefing",
+},
+{
+key: "openai-global-reset-2026-12-02",
+vendor_id: "openai",
+service: "ChatGPT Work / Codex",
+plan: "Plus / Pro / Business / Enterprise",
+rule_text: "一次性全局重置：OpenAI 于2026年12月2日约 16:00 PST（12月3日 00:00 UTC / 北京时间12月3日 08:00）为所有付费 ChatGPT Work 与 Codex 账户同步补满共享用量额度，叠加在个人5小时/每周刷新计时之上，无需任何操作自动到账。",
+cycle: "one_time",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://techbriefly.com/2026/12/01/openai-to-reset-paid-chatgpt-work-and-codex-usage-december-2/",
+source_name: "TechBriefly",
+},
+{
+key: "google-antigravity-quota-reset-2026-12-01",
+vendor_id: "google",
+service: "Gemini Antigravity",
+plan: "全部用户",
+rule_text: "一次性额度重置：Google 于2026年12月1日约 06:19 UTC 为 Antigravity 全部用户重置 Gemini 用量额度，此前消耗清零重新计算。常规周期不变：AI Pro/Ultra 每5小时刷新，免费用户每周刷新（Antigravity 额度与 Gemini App、Gemini API 分开计算）。",
+cycle: "one_time",
+tz: "Asia/Shanghai",
+check_url: "",
+source_url: "https://cryptobriefing.com/google-resets-gemini-quota-antigravity-models/",
+source_name: "CryptoBriefing",
+},
+{
+key: "cursor-grok-build-weekly-pool",
+vendor_id: "cursor",
+service: "Cursor（Grok Build）",
+plan: "The X Subscription（Plus/Premium/Super/Ultra）",
+rule_text: "新订阅（The X Subscription）付费计划含每周用量池（Grok 4.7/4.6/4.5 与 Composer 2.5），在 Grok Build 与 Grok 间共享、每周刷新；Premium 为 4x Plus、Super 15x、Ultra 50x。旧版计划（Pro/Pro+/Ultra 等）维持每月双池（Grok Build Models + Other Models）按账单周期重置。剩余用量与下次重置日在编辑器设置及 grok.com/dashboard 的 Usage 查看。",
+cycle: "weekly",
+tz: "Asia/Shanghai",
+check_url: "https://grok.com/help/account-and-billing/pricing",
+source_url: "https://grok.com/help/account-and-billing/pricing",
+source_name: "Grok Help 官方定价说明",
+},
+{
+key: "mistral-monthly-allowance",
+vendor_id: "mistral",
+service: "Mistral（Vibe/Studio/API）",
+plan: "全部计划",
+rule_text: "各计划含每月用量额度、按账单周期重置，含额度先于预付 credits 消耗；含额度分 Vibe&Studio 与 API 两部分（Pro/Education/Team 两者皆含）。Free 模式仅含 Vibe/Studio 月度额度、不含 API 用量（2026年11月初起免费 API 取消，旧 Experiment 免费层已移除）；额度用尽且未开 pay-as-you-go 时 Vibe Code 停至下一账单周期。",
+cycle: "monthly",
+tz: "Asia/Shanghai",
+check_url: "https://docs.mistral.ai/admin/billing-usage/usage-limits#request-higher-limits",
+source_url: "https://docs.mistral.ai/admin/billing-usage/usage-limits#request-higher-limits",
+source_name: "Mistral Docs",
+},
+{
+key: "moonshot-kimi-code-rolling-5h",
+vendor_id: "moonshot",
+service: "Kimi Code",
+plan: "Plus及以上新套餐",
+rule_text: "新套餐（Plus及以上）保留滚动5小时用量限制、已取消每周限制；5小时窗口滚动恢复，触顶需等窗口滚动、购Extra Usage或升级。旧套餐仍保留5小时加每周双限。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "https://www.kimi.ai/help/membership/update-rules",
+source_url: "https://www.kimi.ai/help/membership/update-rules",
+source_name: "Kimi帮助中心",
+},
+{
+key: "moonshot-kimi-monthly-shared-pool",
+vendor_id: "moonshot",
+service: "Kimi会员共享额度池",
+plan: "月付/年付订阅",
+rule_text: "会员全部功能共享同一月度credit池，按订阅周年日刷新（非自然月），未用完清零不结转；月池耗尽时即使Kimi Code短窗有余量也无法继续请求，需等下周期刷新或升级。",
+cycle: "monthly",
+tz: "Asia/Shanghai",
+check_url: "https://www.kimi.ai/help/membership/update-rules",
+source_url: "https://www.kimi.ai/help/membership/update-rules",
+source_name: "Kimi帮助中心",
+},
+{
+key: "zhipu-glm-coding-plan-rolling-5h",
+vendor_id: "zhipu",
+service: "GLM Coding Plan",
+plan: "Lite/Pro/Max",
+rule_text: "Coding Plan积分5小时滚动刷新（消耗5小时后动态恢复）：Lite每5小时2000分、Pro 12000分、Max 28000分；与按量API的2000万体验包不互通。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "https://modelplan.guanbear.com/plans/bigmodel-coding-plan",
+source_url: "https://modelplan.guanbear.com/plans/bigmodel-coding-plan",
+source_name: "ModelPlan",
+},
+{
+key: "zhipu-glm-coding-plan-weekly",
+vendor_id: "zhipu",
+service: "GLM Coding Plan",
+plan: "Lite/Pro/Max",
+rule_text: "Coding Plan周额度自订阅开通起每7天一循环重置：Lite每周10000分、Pro 60000分、Max 140000分；5小时池与周池任一耗尽都会阻断调用，需等对应窗口重置。",
+cycle: "weekly",
+tz: "Asia/Shanghai",
+check_url: "https://modelplan.guanbear.com/plans/bigmodel-coding-plan",
+source_url: "https://modelplan.guanbear.com/plans/bigmodel-coding-plan",
+source_name: "ModelPlan",
+},
+{
+key: "zhipu-autoclaw-weekly-clear",
+vendor_id: "zhipu",
+service: "AutoClaw每周福利",
+plan: "客户端登录用户",
+rule_text: "AutoClaw每周福利按周发放、周日23:59统一清零不结转（最近一轮11月23至29日国内100M Tokens/10000积分已于11月29日23:59失效）；每账号每轮限领一次，仅客户端内使用、不能导出API，下一轮以官方公告为准。",
+cycle: "weekly",
+tz: "Asia/Shanghai",
+check_url: "https://www.cnesa.cn/13000.html",
+source_url: "https://www.cnesa.cn/13000.html",
+source_name: "CNESA免费模型日报",
+},
+{
+key: "doubao-ark-daily-checkin-reset",
+vendor_id: "doubao",
+service: "火山方舟协作奖励计划",
+plan: "实名用户",
+rule_text: "每日签到200万Tokens按自然日重置、不累积，必须当天手动签到领取；安心体验每模型50万为一次性额度不在此重置范围内。",
+cycle: "daily",
+tz: "Asia/Shanghai",
+check_url: "https://www.airukou.cn/blog/20052",
+source_url: "https://www.airukou.cn/blog/20052",
+source_name: "Ai入口",
+},
+{
+key: "doubao-arkclaw-monthly-reset",
+vendor_id: "doubao",
+service: "ArkClaw试用Tokens",
+plan: "ArkClaw订阅用户",
+rule_text: "ArkClaw每月5000万试用Tokens于每月月初自动发放，按自然月结算并全量重置，未用完不结转至下月。",
+cycle: "monthly",
+tz: "Asia/Shanghai",
+check_url: "https://docs.volcengine.com/docs/arkclaw/limited-timetokeneventpurchasearkclawandreceivea50mmonthtokenexperiencepackage?lang=en",
+source_url: "https://docs.volcengine.com/docs/arkclaw/limited-timetokeneventpurchasearkclawandreceivea50mmonthtokenexperiencepackage?lang=en",
+source_name: "火山引擎官方文档",
+},
+{
+key: "qwen-bailian-token-plan-monthly",
+vendor_id: "qwen",
+service: "百炼Token Plan",
+plan: "个人版四档",
+rule_text: "Token Plan Credits按月重置不结转（Lite 20000、Essential 45000、Standard 80000、Pro 200000 Credits/月），仅华北2（北京）可用；额度耗尽且无用量包时调用直接阻断、不自动转按量付费，免费Tokens与订阅额度相互独立不互通。",
+cycle: "monthly",
+tz: "Asia/Shanghai",
+check_url: "https://developer.aliyun.com/article/1788699",
+source_url: "https://developer.aliyun.com/article/1788699",
+source_name: "阿里云开发者社区",
+},
+{
+key: "minimax-mplan-windows",
+vendor_id: "minimax",
+service: "MiniMax M Plan",
+plan: "Go/Explore/Build",
+rule_text: "M Plan用量以5小时滚动窗（非视频模型）加每周窗（全部模型）双重计量，文本/图像/语音共享额度且不结转；超额可用有效期1年的credits包抵扣。Free层无API Key，不适用订阅窗。",
+cycle: "rolling_5h",
+tz: "Asia/Shanghai",
+check_url: "https://www.usagepricing.com/blueprint/minimax",
+source_url: "https://www.usagepricing.com/blueprint/minimax",
+source_name: "UsagePricing",
 },
 ];
 
@@ -361,10 +618,10 @@ const stmts: D1PreparedStatement[] = [];
 for (const d of SEED_DEALS) {
 stmts.push(
 env.DB.prepare(
-`INSERT OR IGNORE INTO deals (vendor_id, title, kind, description, value_label, eligibility, claim_url, source_url, source_name, points, origin, dedupe_key, discovered_at, verified_at, updated_at)
-VALUES (?,?,?,?,?,?,?,?,?,?, 'seed',?,?,?,?)`,
+`INSERT OR IGNORE INTO deals (vendor_id, title, kind, description, value_label, eligibility, original_title, original_description, original_eligibility, claim_url, source_url, source_name, points, origin, dedupe_key, discovered_at, verified_at, updated_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'seed',?,?,?,?)`,
 ).bind(
-d.vendor_id, d.title, d.kind, d.description, d.value_label, d.eligibility,
+d.vendor_id, d.title, d.kind, d.description, d.value_label, d.eligibility, d.title, d.description, d.eligibility,
 d.claim_url, d.source_url, d.source_name, d.points, d.dedupe_key,
 VERIFIED_SEED_MS, VERIFIED_SEED_MS, VERIFIED_SEED_MS,
 ),
@@ -373,17 +630,21 @@ VERIFIED_SEED_MS, VERIFIED_SEED_MS, VERIFIED_SEED_MS,
 for (const r of SEED_RESETS) {
 stmts.push(
 env.DB.prepare(
-`INSERT OR IGNORE INTO reset_rules (key, vendor_id, service, plan, rule_text, cycle, tz, check_url, source_url, source_name, verified_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+`INSERT INTO reset_rules (key, vendor_id, service, plan, rule_text, cycle, tz, check_url, source_url, source_name, verified_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(key) DO UPDATE SET vendor_id=excluded.vendor_id, service=excluded.service, plan=excluded.plan,
+rule_text=excluded.rule_text, cycle=excluded.cycle, tz=excluded.tz, check_url=excluded.check_url,
+source_url=excluded.source_url, source_name=excluded.source_name,
+verified_at=MAX(reset_rules.verified_at, excluded.verified_at)`,
 ).bind(r.key, r.vendor_id, r.service, r.plan, r.rule_text, r.cycle, r.tz, r.check_url, r.source_url, r.source_name, VERIFIED_SEED_MS),
 );
 }
 for (const n of SEED_NEWS) {
 stmts.push(
 env.DB.prepare(
-`INSERT OR IGNORE INTO news_items (vendor_id, title, summary, level, source_url, source_name, event_date, origin, dedupe_key, discovered_at, updated_at)
-VALUES (?,?,?,?,?,?,?, 'seed',?,?,?)`,
-).bind(n.vendor_id, n.title, n.summary, n.level, n.source_url, n.source_name, n.event_date, n.dedupe_key, VERIFIED_SEED_MS, VERIFIED_SEED_MS),
+`INSERT OR IGNORE INTO news_items (vendor_id, title, summary, original_title, original_summary, level, source_url, source_name, event_date, origin, dedupe_key, discovered_at, updated_at)
+VALUES (?,?,?,?,?,?,?,?,?, 'seed',?,?,?)`,
+).bind(n.vendor_id, n.title, n.summary, n.title, n.summary, n.level, n.source_url, n.source_name, n.event_date, n.dedupe_key, VERIFIED_SEED_MS, VERIFIED_SEED_MS),
 );
 }
 await env.DB.batch(stmts);
@@ -551,13 +812,24 @@ const SCAN_STALE_MS = 10 * 60 * 1000;
  */
 function dedupeResetRows(rows: Record<string, unknown>[]): { kept: Record<string, unknown>[]; remap: Map<string, string> } {
   /* 非传递合并：只与簇代表（首行）比对，避免桥接行把多个产品簇连成一簇；
-     跨厂商只在服务名特征词完全一致时合并（GitHub Copilot ↔ Microsoft Copilot 由写入侧匹配处理） */
+     跨厂商只在服务名特征词完全一致时合并（GitHub Copilot ↔ Microsoft Copilot 由写入侧匹配处理）。
+     计划级种子保护：同产品但计划或窗口不同的行是不同规则，不合并；
+     扫描行（plan 为空）仍并入同产品同窗口的种子行 */
+  const normKey = (x: unknown): string => String(x ?? "").toLowerCase().replace(/[\s\p{P}]/gu, "");
+  const sameResetRow = (a: Record<string, unknown>, b: Record<string, unknown>): boolean => {
+    if (!sameResetProduct(String(a.service ?? ""), String(b.service ?? ""))) return false;
+    if (String(a.cycle ?? "") !== String(b.cycle ?? "")) return false;
+    const planA = normKey(a.plan);
+    const planB = normKey(b.plan);
+    if (planA && planB && (planA !== planB || normKey(a.service) !== normKey(b.service))) return false;
+    return true;
+  };
   const clusters: Record<string, unknown>[][] = [];
   for (const r of rows) {
     const hit = clusters.find((c) => {
       const rep = c[0];
       if (String(rep.vendor_id ?? "") !== String(r.vendor_id ?? "")) return false;
-      return sameResetProduct(String(rep.service ?? ""), String(r.service ?? ""));
+      return sameResetRow(rep, r);
     });
     if (hit) hit.push(r);
     else clusters.push([r]);
@@ -619,6 +891,7 @@ id: d.id as number,
 vendor: d.vendor_id as string,
 vendor_label: VENDOR_LABELS[d.vendor_id as string]?? (d.vendor_id as string),
 title: d.title as string,
+original_title: (d.original_title as string)?? "",
 kind: d.kind as string,
 description: d.description as string,
 value_label: d.value_label as string,
@@ -672,6 +945,7 @@ const at = stateByKey.get(`news:${n.id}`)?.at?? null;
 return {
 id: n.id as number,
 title: n.title as string,
+original_title: (n.original_title as string)?? "",
 summary: n.summary as string,
 level: n.level as string,
 vendor_label: VENDOR_LABELS[n.vendor_id as string]?? (n.vendor_id as string)?? "",

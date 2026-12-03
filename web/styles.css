@@ -534,8 +534,8 @@ img, svg { display: block; vertical-align: middle; }
     font-size: 13.5px;
     font-weight: 600;
     white-space: nowrap;
-    -webkit-backdrop-filter: blur(12px) saturate(170%);
-    backdrop-filter: blur(12px) saturate(170%);
+    -webkit-backdrop-filter: blur(16px) saturate(1.4);
+    backdrop-filter: blur(16px) saturate(1.4);
     border: 1px solid rgba(255,255,255,0.5);
     box-shadow: inset 0 1px 0 rgba(255,255,255,0.55);
     transition: transform 0.24s cubic-bezier(0.34, 1.5, 0.4, 1), filter 0.18s ease, background-color 0.18s ease;
@@ -543,35 +543,60 @@ img, svg { display: block; vertical-align: middle; }
   .btn-base:active { transform: scale(0.95); filter: brightness(1.07); }
   .btn-base:disabled { opacity: 0.5; }
 
+  /* 主按钮去领取：玻璃化蓝（半透明+高光边），仍是全行最强权重 */
   .btn-claim {
-    background: linear-gradient(180deg, #0a7aff, var(--accent));
+    background: linear-gradient(180deg, rgba(0,116,240,0.92), rgba(0,96,204,0.90));
     color: #fff;
-    font-weight: 600;
+    font-weight: 700;
     padding-inline: 1.25rem;
-    border-color: rgba(255,255,255,0.25);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 3px 10px rgba(0,113,227,0.32);
+    border-color: rgba(255,255,255,0.38);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.45), 0 4px 14px rgba(0,96,204,0.34);
   }
-  .btn-claim:hover { background: var(--accent-hover); }
-  .btn-ask {
-    background: linear-gradient(120deg, rgba(94,92,230,0.16), rgba(175,82,222,0.14));
-    color: #4338a8;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.6), inset 0 0 0 1px rgba(94,92,230,0.20);
-  }
-  .btn-read {
-    background: rgba(120,120,128,0.13);
-    color: #3a3a3c;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.55), inset 0 0 0 1px rgba(60,60,67,0.06);
-  }
-  /* 收藏切换（详情面板内）：未收藏=苹果蓝浅填，已收藏=苹果蓝实色白字，与右滑蓝块同色 */
-  .btn-fav {
-    background: rgba(0,122,255,0.13);
-    color: #0057c2;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.6), inset 0 0 0 1px rgba(0,122,255,0.22);
-  }
-  .btn-fav.is-on {
-    background: #007aff;
+  .btn-claim:hover { background: linear-gradient(180deg, rgba(0,125,250,0.94), rgba(0,104,216,0.92)); }
+  /* 次级按钮成套液态玻璃胶囊（2026-12-03 定稿）：半透明填充透出厂商色 +
+     blur 16px/saturate 1.4（.btn-base）+ 顶部高光描边与内侧反光 + 柔和外阴影；
+     深色厂商面=白玻璃约 40% + 深色粗体字，浅色厂商面=深色玻璃约 55% + 白色粗体字
+     （浅底近白，平铺 35% 黑玻璃白字实测仅 2.4:1 不达「一眼可读」，55% 仍透出底色
+     且文字达 4.5:1；深色面取 40% 上限保近黑面板文字 ≥4.5:1）；
+     语义色只进图标，图标色按最不利底色（Gemini 蓝）加深保对比，文字中性高对比 */
+  .btn-hc {
+    background: linear-gradient(180deg, rgba(24,24,28,0.56), rgba(24,24,28,0.62));
     color: #ffffff;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 3px 10px rgba(0,122,255,0.30);
+    font-weight: 700;
+    text-shadow: 0 1px 3px rgba(0,0,0,0.35);
+    border-color: rgba(255,255,255,0.45);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.40), inset 0 -1px 0 rgba(255,255,255,0.08), 0 4px 14px rgba(0,0,0,0.18);
+    gap: 5px;
+  }
+  .btn-hc-on-dark {
+    background: linear-gradient(180deg, rgba(255,255,255,0.44), rgba(255,255,255,0.40));
+    color: #1d1d1f;
+    font-weight: 700;
+    border-color: rgba(255,255,255,0.65);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.68), inset 0 -1px 0 rgba(255,255,255,0.18), 0 0 0 1px rgba(0,0,0,0.10), 0 4px 14px rgba(0,0,0,0.20);
+    gap: 5px;
+  }
+  /* 近黑厂商面（Kimi/OpenAI/Cursor/MiniMax）：底色约 rgb(18)，40% 白玻璃深字仅 3.5:1，
+     加深一档到约 48% 保文字 ≥4.5:1，仍透出底色 */
+  .btn-hc-on-dark.is-deep {
+    background: linear-gradient(180deg, rgba(255,255,255,0.52), rgba(255,255,255,0.49));
+  }
+  .btn-ico { flex: none; display: inline-flex; }
+  .btn-ico-check { color: #06401a; }
+  .btn-hc .btn-ico-check { color: #7df0a0; }
+  .btn-ico-star { color: #002f73; }
+  .btn-hc .btn-ico-star { color: #bcd8ff; }
+  .btn-ico-ask { color: #2f1f85; }
+  .btn-hc .btn-ico-ask { color: #dedfff; }
+  .btn-ico-clock { color: #5f3406; }
+  .btn-hc .btn-ico-clock { color: #ffd08a; }
+  .btn-hc .btn-ico { filter: drop-shadow(0 1px 2px rgba(0,0,0,0.40)); }
+  /* 已收藏态：玻璃底不变，蓝色实心星 + 蓝色描边环区分（不再蓝药丸压蓝面板） */
+  .btn-fav-hc.is-on {
+    box-shadow: inset 0 0 0 1.5px rgba(0,47,115,0.55), inset 0 1px 0 rgba(255,255,255,0.68), 0 0 0 1px rgba(0,0,0,0.10), 0 4px 14px rgba(0,0,0,0.20);
+  }
+  .btn-hc.btn-fav-hc.is-on {
+    box-shadow: inset 0 0 0 1.5px rgba(168,204,255,0.80), inset 0 1px 0 rgba(255,255,255,0.38), 0 4px 14px rgba(0,0,0,0.18);
   }
   .btn-readall {
     background: rgba(0,113,227,0.13);
@@ -588,22 +613,6 @@ img, svg { display: block; vertical-align: middle; }
     font-weight: 700;
     line-height: 1.45;
     font-variant-numeric: tabular-nums;
-  }
-  .btn-later {
-    background: rgba(255,149,0,0.16);
-    color: #7c4d03;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.6), inset 0 0 0 1px rgba(255,149,0,0.22);
-  }
-  .btn-dismiss {
-    background: rgba(255,59,48,0.07);
-    color: #9c3a32;
-    font-weight: 500;
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.5), inset 0 0 0 1px rgba(255,59,48,0.10);
-  }
-  .btn-claimed {
-    background: var(--green-bg);
-    color: var(--green);
-    box-shadow: inset 0 1px 0 rgba(255,255,255,0.6), inset 0 0 0 1px rgba(52,199,89,0.28);
   }
   .btn-restore {
     background: rgba(255,255,255,0.6);
@@ -907,27 +916,17 @@ img, svg { display: block; vertical-align: middle; }
   from { transform: translate3d(0,0,0) scale(1); }
   to { transform: translate3d(-16px, 12px, 0) scale(1.12); }
 }
-/* 深色卡上的按钮：玻璃版与白色实色版 */
-.btn-on-dark {
-  background: rgba(255,255,255,0.14);
-  color: #f5f5f7;
-  border-color: rgba(255,255,255,0.22);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.25);
-}
-.btn-on-dark-ask {
-  background: rgba(94,92,230,0.38);
-  color: #d9dbff;
-  border-color: rgba(255,255,255,0.18);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.22);
-}
+/* 深色卡上的主按钮：霜白玻璃（约 82% + blur + 高光），仍是唯一强主按钮 */
 .btn-dark-solid {
-  background: #f5f5f7;
+  background: linear-gradient(180deg, rgba(255,255,255,0.86), rgba(255,255,255,0.80));
   color: #111114;
-  border-color: rgba(255,255,255,0.4);
-  box-shadow: 0 4px 14px rgba(0,0,0,0.35), inset 0 1px 0 #ffffff;
+  font-weight: 700;
+  border-color: rgba(255,255,255,0.70);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.95), 0 6px 18px rgba(0,0,0,0.28);
 }
-.btn-dark-solid:hover { background: #ffffff; }
-/* 「已读」拇指位按钮：独立玻璃胶囊，热区拉到 40px，落在卡片右下顺手位 */
+.btn-dark-solid:hover { background: linear-gradient(180deg, rgba(255,255,255,0.92), rgba(255,255,255,0.86)); }
+/* 「已读」拇指位按钮：高对比独立胶囊（底色由 .btn-hc/.btn-hc-on-dark 给），
+   热区拉到 40px 与同行次级按钮等高，落在卡片右下顺手位 */
 .btn-read-thumb { min-height: 40px; padding-inline: 1.15rem; }
 /* 厂商筛选 chips：横向滚动，右侧渐隐，选中变深色块 */
 .chip-scroll {
@@ -1116,6 +1115,24 @@ img, svg { display: block; vertical-align: middle; }
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
+/* 重置卡展开/收起动画期间的隔离（JS 挂 .is-animating，动画结束即摘）：
+   关掉 content-visibility 的屏外跳过与固有尺寸记忆重算，卡内布局与样式
+   失效不外溢到兄弟卡；预览行/详情的位移与淡出走合成层，详情在动画中
+   不接受点按（防误触正在淡出的链接），预览行保持可点以便中途反向 */
+.reset-card.is-animating {
+  content-visibility: visible;
+  contain: layout style;
+}
+.reset-card.is-animating .reset-preview-row,
+.reset-card.is-animating .reset-detail {
+  will-change: transform, opacity;
+}
+.reset-card.is-animating .reset-progress {
+  will-change: opacity;
+}
+.reset-card.is-animating .reset-detail {
+  pointer-events: none;
+}
 /* 精选卡退场（点已领取/稍后/已读后）：整卡淡出 + 微缩，250ms 后状态才落库、
    下一张补位——不再点完卡一下直接消失（轮播几何不能收高度，故不用高度收拢） */
 .featured-card.is-leaving {
@@ -1266,40 +1283,30 @@ img, svg { display: block; vertical-align: middle; }
    一行放不下时干净换行（行列同距），已读靠 margin-left:auto 锚在本行
    右端，与其余按钮同高同基线，不再一上一下错位。
    价值行独立在按钮行之下（featured-bottom 的 gap + 分隔线留呼吸空间）。 */
-.featured-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.featured-actions > * { flex: 0 0 auto; }
 .featured-actions .btn-base {
   min-height: 42px;
-  padding-left: 14px;
-  padding-right: 14px;
+  padding-left: 8px;
+  padding-right: 8px;
   font-size: 13px;
   white-space: nowrap;
 }
-.featured-actions .fa-grow { flex: 1 0 auto; }
-.featured-actions .btn-read-thumb { margin-left: auto; min-height: 42px; }
-.featured-actions .featured-source-link { flex: 0 0 auto; }
-.deal-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.deal-actions > *,
-.deal-actions > .contents > * { flex: 0 0 auto; }
+.featured-actions .featured-source-link { justify-self: start; min-height: 24px; }
 .deal-actions .btn-base {
   min-height: 40px;
-  padding-left: 12px;
-  padding-right: 12px;
+  padding-left: 8px;
+  padding-right: 8px;
   font-size: 12.5px;
   white-space: nowrap;
 }
-.deal-actions .da-grow { flex: 1 0 auto; }
-.deal-actions .btn-read-thumb { margin-left: auto; }
+/* 大事卡操作行：来源链接 + 按钮等分（等高 40px、间距 10px、已读靠右） */
+.news-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.news-actions > * { flex: 0 0 auto; }
+.news-actions .btn-base { flex: 1 1 0; min-height: 40px; padding-inline: 8px; }
 /* 底部下行：左=状态（中性小字），右=价值区（眉题+强调色徽章+倒计时横排），细线与操作行分隔 */
 .featured-valuerow {
   border-top: 1px solid rgba(255,255,255,0.14);
@@ -1459,8 +1466,8 @@ img, svg { display: block; vertical-align: middle; }
   line-height: 1.5;
   color: #ffffff;
   background: #007aff;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 2px 8px rgba(0, 0, 0, 0.25);
   white-space: nowrap;
 }
 @media (prefers-color-scheme: dark) {
@@ -1757,9 +1764,9 @@ body.sheet-open .scan-ripple {
 /* 深色面板上的主按钮：白色系保留，改半透明玻璃——约 85% 不透明白 + 毛玻璃
    模糊 + 高光边，透出底下渐变，文字深色保持可读 */
 .sheet-primary.on-dark {
-  background: rgba(255, 255, 255, 0.85);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  backdrop-filter: blur(14px) saturate(160%);
+  background: linear-gradient(180deg, rgba(255,255,255,0.86), rgba(255,255,255,0.80));
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   color: #111114;
   border: 1px solid rgba(255, 255, 255, 0.65);
   box-shadow:
@@ -1767,16 +1774,64 @@ body.sheet-open .scan-ripple {
     0 6px 18px rgba(0,0,0,0.25);
 }
 .sheet-primary.on-dark:active { background: rgba(255,255,255,0.95); }
-/* 深色面板上「已领取」选中态：品牌色（面板 --sheet-accent）填充玻璃，与其余玻璃胶囊区分 */
-.btn-on-dark-claimed {
-  background: rgba(255,255,255,0.16);
-  background: color-mix(in srgb, var(--sheet-accent, #34c759) 45%, rgba(255,255,255,0.06));
-  color: #ffffff;
-  border-color: rgba(255,255,255,0.42);
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,0.35),
-    inset 0 0 0 1px rgba(255,255,255,0.14),
-    0 3px 10px rgba(0,0,0,0.22);
+/* 规整按钮网格（2026-12-03 定稿）：6 列网格按按钮数等分——5 个时第一行三等分、
+   第二行两等分（已读在第二行右格），3 个时一行三等分，4 个时两行两等分；
+   等高、间距 10px、边缘对齐，不再 flex 换行拉伸错位。宽屏一行等分。
+   行本身透明、与面板本体同底融合，不另起异色块 */
+.btn-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 10px;
+}
+.btn-grid > * { min-width: 0; }
+.btn-grid.n5 > *:nth-child(-n+3) { grid-column: span 2; }
+.btn-grid.n5 > *:nth-child(n+4) { grid-column: span 3; }
+.btn-grid.n4 > * { grid-column: span 3; }
+.btn-grid.n3 > * { grid-column: span 2; }
+.btn-grid.n2 > * { grid-column: span 3; }
+.btn-grid.n1 > * { grid-column: span 3; }
+.btn-grid.n6 > * { grid-column: span 2; }
+.btn-grid > .gs-full { grid-column: 1 / -1; }
+@media (min-width: 640px) {
+  .btn-grid.n5 { grid-template-columns: repeat(5, 1fr); }
+  .btn-grid.n4 { grid-template-columns: repeat(4, 1fr); }
+  .btn-grid.n3 { grid-template-columns: repeat(3, 1fr); }
+  .btn-grid.n2 { grid-template-columns: repeat(2, 1fr); }
+  .btn-grid.n1 { grid-template-columns: repeat(2, 1fr); }
+  .btn-grid.n6 { grid-template-columns: repeat(3, 1fr); }
+  .btn-grid > * { grid-column: auto; }
+  .btn-grid > .gs-full { grid-column: 1 / -1; }
+}
+.sheet-btn-row { margin-top: 12px; }
+.sheet-btn-row > .btn-base { min-height: 44px; padding-inline: 8px; }
+/* 长列表展开栏：整宽玻璃胶囊（与按钮同一套液态玻璃），箭头随展开状态翻转 */
+.fold-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 16px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.62), rgba(255,255,255,0.50));
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+  border: 1px solid rgba(255,255,255,0.65);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.85), 0 4px 14px rgba(29,29,31,0.08);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 700;
+  transition: transform 0.24s cubic-bezier(0.34, 1.5, 0.4, 1), filter 0.18s ease;
+}
+.fold-bar:active { transform: scale(0.98); filter: brightness(1.05); }
+.fold-chev { flex: none; transition: transform 0.3s cubic-bezier(0.22,1,0.36,1); }
+.fold-bar.is-open .fold-chev { transform: rotate(180deg); }
+/* 折叠高度动画期间关掉卡内按钮的实时模糊（与左滑/面板动画同一守卫思路）：
+   高度逐帧变化时 backdrop 逐帧重采样是掉帧来源，动画结束即恢复 */
+[data-fold-list].is-fold-anim .btn-base {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 /* 面板底部固定操作区：主按钮整宽 + 域名小字，次操作横排 */
 .sheet-actions {
@@ -1797,13 +1852,15 @@ body.sheet-open .scan-ripple {
   justify-content: center;
   gap: 0.45rem;
   border-radius: 999px;
-  /* 浅色面板主按钮：品牌蓝渐变（原样保留） */
-  background: linear-gradient(180deg, #0a7aff, var(--accent));
+  /* 浅色面板主按钮：玻璃化品牌蓝（半透明 + blur + 高光边） */
+  background: linear-gradient(180deg, rgba(0,116,240,0.92), rgba(0,96,204,0.90));
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
   color: #fff;
   font-size: 15.5px;
-  font-weight: 600;
-  border: 1px solid rgba(255,255,255,0.25);
-  box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 4px 14px rgba(0,113,227,0.30);
+  font-weight: 700;
+  border: 1px solid rgba(255,255,255,0.38);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.45), 0 4px 14px rgba(0,96,204,0.32);
   transition: transform 0.22s cubic-bezier(0.34, 1.5, 0.4, 1), filter 0.18s ease;
 }
 .sheet-primary:active { transform: scale(0.98); filter: brightness(1.07); }
@@ -1855,11 +1912,13 @@ body.sheet-open .scan-ripple {
 .glass-row,
 .glass-input,
 .glass-chip,
-.btn-base,
 .card-x-dot {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+/* 操作按钮保留实时 backdrop 模糊（2026-12-03 液态玻璃定稿）：按钮面积小，
+   且左滑位移（.is-displaced）与面板开合（.is-animating）期间已有守卫关掉
+   模糊防 WebKit 残影/重采样，静止时透出底下厂商色 */
 /* 卡片静态等效底：固定位置高光（不再跟随指针/滚动的变量），底色略提不透明度
    补回失去实时模糊后的通透差，玻璃感靠渐变 + 高光边 + 阴影保留 */
 .apple-card {

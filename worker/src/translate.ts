@@ -1,0 +1,389 @@
+/**
+ * 英文 → 简体中文翻译（Workers AI 专用翻译模型 M2M100）。
+ *
+ * 通道选择：Cloudflare Workers AI `@cf/meta/m2m100-1.2b`（专用多语言翻译模型，
+ * 非通用 LLM）。免费额度 10,000 Neurons/天（Workers Free 与 Paid 均含，00:00 UTC 重置）；
+ * 该模型 31,050 Neurons / 百万 token（输入+输出同价）。本站存量回填约 1.5 万 token、
+ * 日常扫描只译新增/变更字段，预估 <600 Neurons/天，远低于免费上限；超限时调用失败，
+ * 本模块回退原文（不丢数据），存量修复下次运行自动重试。
+ *
+ * 稳定性设计：
+ * - 批量走 Workers AI Batch API（queueRequest + 轮询），一组扫描只占个位数子请求；
+ *   批量失败/超时回退同步逐条（限并发）。
+ * - 厂商/产品名、缩略词、token 等专有名词先占位保护，译后还原，避免被音译或误译。
+ * - 译文校验：必须含汉字、数字/金额不得丢失、占位符必须完整还原、英文长句不得残留；
+ *   校验不过逐级重试（同步保护版 → 同步无保护版），仍不过回退原文。
+ * - 译后统一简体化（常见繁体字映射）、中文标点空格修正、汉字与英文词间补空格。
+ */
+
+export interface AiBindingLike {
+  run(model: string, input: unknown, options?: unknown): Promise<unknown>;
+}
+
+export interface TranslateEnv {
+  AI?: AiBindingLike;
+}
+
+export interface TranslateOutcome {
+  /** 与入参等长；null 表示该条翻译失败，调用方应回退原文 */
+  texts: (string | null)[];
+  translated: number;
+  failed: number;
+  /** 实际走通的通道（报告/日志用） */
+  method: string;
+}
+
+const MODEL = "@cf/meta/m2m100-1.2b";
+const BATCH_MAX_ITEMS = 40;
+const BATCH_MAX_CHARS = 6_000;
+const BATCH_POLL_MS = 700;
+const BATCH_TIMEOUT_MS = 25_000;
+const SYNC_TIMEOUT_MS = 8_000;
+const SYNC_CONCURRENCY = 4;
+
+/* ---------------- 语言判定 ---------------- */
+
+const HAN_RE = /[\u3400-\u9fff]/g;
+const LATIN_WORD_RE = /[A-Za-z][A-Za-z'’-]*/g;
+/** 连续 ≥5 个英文词的长句（中英混排文本里识别英文句子） */
+const EN_CLAUSE_RE = /(?:[A-Za-z][A-Za-z'’-]*[\s,，、:：;；()（）"“”'‘’]+){4,}[A-Za-z][A-Za-z'’-]*/;
+
+/**
+ * 文本是否需要翻译：纯英文（≥2 个英文词）必译；中英混排时，
+ * 英文字母量占优或含 ≥5 词英文长句才译，避免把「Codex 学生 $100」这类
+ * 以中文为主、仅带专有名词的文本送去机翻。
+ */
+export function needsTranslation(text: string): boolean {
+  const t = String(text ?? "").replace(/https?:\/\/\S+/g, " ").trim();
+  if (!t) return false;
+  /* 先剥掉专有名词再判定：「MiniMax M3」这类只有产品名+编号的文本无可译内容，不送机翻 */
+  const { text: protectedText } = protectTerms(t);
+  const stripped = protectedText.replace(/ZXQ\d+QXZ/g, " ");
+  const han = (t.match(HAN_RE) ?? []).length;
+  const words = (stripped.match(LATIN_WORD_RE) ?? []).filter((w) => w.length >= 2);
+  const latinLetters = words.reduce((n, w) => n + w.length, 0);
+  if (han === 0) return words.length >= 2;
+  if (EN_CLAUSE_RE.test(stripped)) return true;
+  return words.length >= 4 && latinLetters > han * 1.2;
+}
+
+/* ---------------- 专有名词保护 ---------------- */
+
+/** 保留英文原名的厂商/产品/术语（大小写不敏感匹配，译后按原文还原） */
+const PROTECTED_TERMS = [
+  "OpenAI", "ChatGPT", "Codex", "GPT-5", "GPT-4", "GPT", "Sora", "Whisper", "DALL-E",
+  "Google", "Gemini", "AI Studio", "NotebookLM", "Veo", "Imagen", "Gemma",
+  "Anthropic", "Claude", "Microsoft", "Copilot", "Azure", "GitHub", "GitLab",
+  "Cursor", "Perplexity", "Mistral", "Meta", "Llama", "NVIDIA", "Nemotron",
+  "Opus", "Sonnet", "Haiku", "Fable", "Mythos",
+  "xAI", "Grok", "Harness", "Kimi", "Moonshot", "DeepSeek", "Qwen", "Doubao",
+  "MiniMax", "GLM", "ERNIE", "Hunyuan", "Seedance", "Seedream",
+  "API", "AI", "LLM", "MLLM", "GPU", "CPU", "SDK", "CLI", "RAG", "MCP",
+  "token", "tokens", "agent", "agents", "benchmark", "benchmarks",
+];
+
+const PLACEHOLDER_RE = /ZXQ\s*(\d+)\s*QXZ/gi;
+
+function protectTerms(text: string): { text: string; terms: string[] } {
+  const terms: string[] = [];
+  let out = text;
+  const sorted = [...PROTECTED_TERMS].sort((a, b) => b.length - a.length);
+  for (const term of sorted) {
+    const re = new RegExp(`(?<![A-Za-z0-9])${term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "gi");
+    out = out.replace(re, (m) => {
+      const idx = terms.length;
+      terms.push(m);
+      return `ZXQ${idx}QXZ`;
+    });
+  }
+  /* 全大写缩略词与驼峰产品名同样保护（如 MLLM、Opus5.5 中的 Opus 由词表外兜底） */
+  out = out.replace(/\b[A-Z]{2,}[A-Za-z0-9]*\b|\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b/g, (m) => {
+    if (/^ZXQ\d+QXZ$/.test(m)) return m;
+    const idx = terms.length;
+    terms.push(m);
+    return `ZXQ${idx}QXZ`;
+  });
+  return { text: out, terms };
+}
+
+function restoreTerms(text: string, terms: string[]): string {
+  return text.replace(PLACEHOLDER_RE, (m, n) => terms[Number(n)] ?? m);
+}
+
+/* ---------------- 译后处理 ---------------- */
+
+/** 常见繁体 → 简体（机翻偶出繁体时的兜底；只映射高频字，逐条显式配对防错位） */
+const T2S_MAP = new Map<string, string>([
+  ["這", "这"], ["裡", "里"], ["麼", "么"], ["們", "们"], ["國", "国"], ["發", "发"], ["佈", "布"],
+  ["應", "应"], ["該", "该"], ["還", "还"], ["進", "进"], ["過", "过"], ["後", "后"], ["時", "时"],
+  ["點", "点"], ["開", "开"], ["關", "关"], ["門", "门"], ["問", "问"], ["題", "题"], ["實", "实"],
+  ["現", "现"], ["將", "将"], ["對", "对"], ["與", "与"], ["為", "为"], ["無", "无"], ["產", "产"],
+  ["業", "业"], ["務", "务"], ["員", "员"], ["學", "学"], ["術", "术"], ["藝", "艺"], ["創", "创"],
+  ["設", "设"], ["計", "计"], ["畫", "画"], ["圖", "图"], ["書", "书"], ["數", "数"], ["據", "据"],
+  ["資", "资"], ["訊", "讯"], ["網", "网"], ["絡", "络"], ["雲", "云"], ["儲", "储"], ["備", "备"],
+  ["錄", "录"], ["載", "载"], ["運", "运"], ["輸", "输"], ["選", "选"], ["擇", "择"], ["購", "购"],
+  ["買", "买"], ["賣", "卖"], ["價", "价"], ["錢", "钱"], ["優", "优"], ["禮", "礼"], ["贈", "赠"],
+  ["領", "领"], ["驗", "验"], ["證", "证"], ["審", "审"], ["標", "标"], ["準", "准"], ["規", "规"],
+  ["則", "则"], ["條", "条"], ["範", "范"], ["圍", "围"], ["廣", "广"], ["擴", "扩"], ["縮", "缩"],
+  ["減", "减"], ["漲", "涨"], ["勢", "势"], ["趨", "趋"], ["穩", "稳"], ["強", "强"], ["評", "评"],
+  ["測", "测"], ["試", "试"], ["顯", "显"], ["觀", "观"], ["視", "视"], ["覺", "觉"], ["聽", "听"],
+  ["觸", "触"], ["響", "响"], ["變", "变"], ["換", "换"], ["轉", "转"], ["譯", "译"], ["編", "编"],
+  ["輯", "辑"], ["寫", "写"], ["讀", "读"], ["說", "说"], ["話", "话"], ["語", "语"], ["詞", "词"],
+  ["彙", "汇"], ["庫", "库"], ["檔", "档"], ["夾", "夹"], ["頁", "页"], ["麵", "面"], ["闆", "板"],
+  ["塊", "块"], ["區", "区"], ["層", "层"], ["級", "级"], ["別", "别"], ["類", "类"], ["種", "种"],
+  ["樣", "样"], ["態", "态"], ["狀", "状"], ["環", "环"], ["場", "场"], ["眾", "众"], ["參", "参"],
+  ["動", "动"], ["體", "体"], ["經", "经"], ["歷", "历"], ["階", "阶"], ["間", "间"], ["長", "长"],
+  ["遠", "远"], ["寬", "宽"], ["輕", "轻"], ["熱", "热"], ["溫", "温"], ["濕", "湿"], ["乾", "干"],
+  ["淨", "净"], ["髒", "脏"], ["亂", "乱"], ["雜", "杂"], ["簡", "简"], ["單", "单"], ["複", "复"],
+  ["難", "难"], ["舊", "旧"], ["鮮", "鲜"], ["陳", "陈"], ["廢", "废"], ["棄", "弃"], ["損", "损"],
+  ["壞", "坏"], ["誤", "误"], ["錯", "错"], ["確", "确"], ["額", "额"], ["訂", "订"], ["於", "于"],
+  ["週", "周"], ["請", "请"], ["閱", "阅"], ["覽", "览"], ["檢", "检"], ["索", "索"], ["尋", "寻"],
+  ["獲", "获"], ["贏", "赢"], ["輸", "输"], ["勝", "胜"], ["負", "负"], ["敗", "败"], ["戰", "战"],
+  ["爭", "争"], ["鬥", "斗"], ["競", "竞"], ["賽", "赛"], ["館", "馆"], ["隊", "队"], ["組", "组"],
+  ["織", "织"], ["機", "机"], ["構", "构"], ["處", "处"], ["島", "岛"], ["嶼", "屿"], ["灣", "湾"],
+  ["橋", "桥"], ["樑", "梁"], ["牆", "墙"], ["簾", "帘"], ["帳", "帐"], ["燈", "灯"], ["燭", "烛"],
+  ["爐", "炉"], ["鍋", "锅"], ["盤", "盘"], ["壺", "壶"], ["傘", "伞"], ["襪", "袜"], ["褲", "裤"],
+  ["襯", "衬"], ["領", "领"], ["帶", "带"], ["鈕", "钮"], ["針", "针"], ["線", "线"], ["繩", "绳"],
+  ["鏈", "链"], ["鎖", "锁"], ["鑰", "钥"], ["鐘", "钟"], ["錶", "表"], ["鏡", "镜"], ["妝", "妆"],
+  ["飾", "饰"], ["墜", "坠"], ["鐲", "镯"], ["項", "项"], ["鍊", "链"], ["個", "个"], ["來", "来"],
+  ["給", "给"], ["讓", "让"], ["從", "从"], ["當", "当"], ["裡", "里"], ["麼", "么"], ["著", "着"],
+  ["麼", "么"], ["麽", "么"], ["這", "这"], ["麼", "么"], ["麼", "么"], ["麼", "么"], ["麼", "么"],
+  ["詳", "详"], ["說", "说"], ["頁", "页"], ["額", "额"],
+]);
+
+function toSimplified(s: string): string {
+  let out = "";
+  for (const ch of s) out += T2S_MAP.get(ch) ?? ch;
+  return out;
+}
+
+function polishChinese(s: string): string {
+  let out = toSimplified(s)
+    .replace(/\s+/g, " ")
+    .replace(/\s+([，。；：、！？）】》」』%])/g, "$1")
+    .replace(/([（【《「『])\s+/g, "$1")
+    .replace(/([\u3400-\u9fff]),/g, "$1，")
+    .replace(/([\u3400-\u9fff])\.(?![0-9])/g, "$1。")
+    .replace(/([\u3400-\u9fff])([A-Za-z0-9$])/g, "$1 $2")
+    .replace(/([A-Za-z0-9%])([\u3400-\u9fff])/g, "$1 $2")
+    .trim();
+  out = out.replace(/[，、；：,;:]+$/, "");
+  return out;
+}
+
+/* ---------------- 校验 ---------------- */
+
+function numberTokens(s: string): string[] {
+  const norm = s.replace(/[０-９]/g, (c) => String(c.charCodeAt(0) - 0xff10)).replace(/,/g, "");
+  return norm.match(/\d+(?:\.\d+)?/g) ?? [];
+}
+
+function validateTranslation(source: string, translated: string, terms: string[]): boolean {
+  const out = translated.trim();
+  if (!out) return false;
+  if (/ZXQ\s*\d+\s*QXZ/i.test(out)) return false; // 占位符未还原干净
+  const han = (out.match(HAN_RE) ?? []).length;
+  if (han < 2) return false;
+  if (out.length > Math.max(400, source.length * 3)) return false;
+  /* 数字/金额不得丢失（允许千分位与全角差异） */
+  const outNums = new Set(numberTokens(out));
+  for (const n of new Set(numberTokens(source))) if (!outNums.has(n)) return false;
+  /* 受保护专有名词必须仍在（大小写不敏感） */
+  const lower = out.toLowerCase();
+  for (const t of terms) if (!lower.includes(t.toLowerCase())) return false;
+  /* 英文长句不得残留 */
+  if (EN_CLAUSE_RE.test(out)) return false;
+  return true;
+}
+
+/* ---------------- Workers AI 调用 ---------------- */
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("translate timeout")), ms)),
+  ]);
+}
+
+function extractTranslatedText(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.translated_text === "string") return o.translated_text;
+  const result = o.result as Record<string, unknown> | undefined;
+  if (result && typeof result.translated_text === "string") return result.translated_text;
+  if (typeof o.response === "string") return o.response;
+  return null;
+}
+
+async function runSync(ai: AiBindingLike, text: string): Promise<string | null> {
+  const attempts: Record<string, string>[] = [
+    { text, source_lang: "en", target_lang: "zh" },
+    { text, source_lang: "english", target_lang: "chinese" },
+  ];
+  for (const input of attempts) {
+    try {
+      const raw = await withTimeout(ai.run(MODEL, input), SYNC_TIMEOUT_MS);
+      const out = extractTranslatedText(raw);
+      if (out) return out;
+    } catch {
+      // 语言代码形式不被接受时换一种再试；其余错误也走同一兜底
+    }
+  }
+  return null;
+}
+
+interface BatchItem {
+  idx: number;
+  source: string;
+  protectedText: string;
+  terms: string[];
+}
+
+async function runBatchChunk(ai: AiBindingLike, chunk: BatchItem[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  const submitted = (await withTimeout(
+    ai.run(
+      MODEL,
+      { requests: chunk.map((c, i) => ({ id: i, text: c.protectedText, source_lang: "en", target_lang: "zh" })) },
+      { queueRequest: true },
+    ),
+    SYNC_TIMEOUT_MS,
+  )) as Record<string, unknown> | null;
+
+  const collect = (raw: unknown): boolean => {
+    const responses = (raw as Record<string, unknown> | null)?.responses;
+    if (!Array.isArray(responses)) return false;
+    (responses as Record<string, unknown>[]).forEach((r, pos) => {
+      /* 响应 id 可能缺失或为字符串：优先数值 id，其次按数组顺序对位 */
+      const idNum = typeof r.id === "number" ? r.id : Number(r.id);
+      const id = Number.isInteger(idNum) && idNum >= 0 && idNum < chunk.length ? idNum : pos;
+      const item = chunk[id];
+      if (!item) return;
+      const text = extractTranslatedText(r);
+      if (text) out.set(item.idx, text);
+    });
+    return true;
+  };
+
+  if (collect(submitted)) return out;
+  const requestId = submitted && typeof submitted.request_id === "string" ? submitted.request_id : null;
+  if (!requestId) return out;
+
+  const deadline = Date.now() + BATCH_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    await sleep(BATCH_POLL_MS);
+    let statusRaw: unknown;
+    try {
+      statusRaw = await withTimeout(ai.run(MODEL, { request_id: requestId }), SYNC_TIMEOUT_MS);
+    } catch {
+      continue;
+    }
+    if (collect(statusRaw)) return out;
+    const status = (statusRaw as Record<string, unknown> | null)?.status;
+    if (status === "failed" || status === "error") break;
+  }
+  return out;
+}
+
+async function translateOne(ai: AiBindingLike, item: BatchItem): Promise<string | null> {
+  /* 保护版同步 → 无保护版同步，逐级校验 */
+  const protectedOut = await runSync(ai, item.protectedText);
+  if (protectedOut) {
+    const restored = polishChinese(restoreTerms(protectedOut, item.terms));
+    if (validateTranslation(item.source, restored, item.terms)) return restored;
+  }
+  const plainOut = await runSync(ai, item.source);
+  if (plainOut) {
+    const polished = polishChinese(plainOut);
+    if (validateTranslation(item.source, polished, item.terms)) return polished;
+  }
+  return null;
+}
+
+/**
+ * 批量翻译：只处理 needsTranslation 为真的条目，其余原样返回（计入 translated=0）。
+ * 返回数组与入参等长：成功为译文，失败为 null（调用方回退原文）。
+ */
+export async function translateTexts(env: TranslateEnv, texts: string[]): Promise<TranslateOutcome> {
+  const results: (string | null)[] = texts.map(() => null);
+  const items: BatchItem[] = [];
+  texts.forEach((t, idx) => {
+    if (!needsTranslation(t)) {
+      results[idx] = t;
+      return;
+    }
+    const { text: protectedText, terms } = protectTerms(t.trim());
+    items.push({ idx, source: t.trim(), protectedText, terms });
+  });
+  if (!items.length) return { texts: results, translated: 0, failed: 0, method: "no-op" };
+  if (!env.AI) return { texts: results, translated: 0, failed: items.length, method: "no-ai-binding" };
+
+  const ai = env.AI;
+  let method = "workers-ai-m2m100-batch";
+  const batchResults = new Map<number, string>();
+
+  /* 分块批量（条数与字符数双上限） */
+  const chunks: BatchItem[][] = [];
+  let cur: BatchItem[] = [];
+  let curChars = 0;
+  for (const item of items) {
+    if (cur.length >= BATCH_MAX_ITEMS || (cur.length && curChars + item.protectedText.length > BATCH_MAX_CHARS)) {
+      chunks.push(cur);
+      cur = [];
+      curChars = 0;
+    }
+    cur.push(item);
+    curChars += item.protectedText.length;
+  }
+  if (cur.length) chunks.push(cur);
+
+  for (const chunk of chunks) {
+    try {
+      const got = await runBatchChunk(ai, chunk);
+      for (const [k, v] of got) batchResults.set(k, v);
+    } catch {
+      method = "workers-ai-m2m100-batch+sync-fallback";
+    }
+  }
+
+  let translated = 0;
+  let failed = 0;
+  const pending: BatchItem[] = [];
+  for (const item of items) {
+    const raw = batchResults.get(item.idx);
+    if (raw) {
+      const restored = polishChinese(restoreTerms(raw, item.terms));
+      if (validateTranslation(item.source, restored, item.terms)) {
+        results[item.idx] = restored;
+        translated++;
+        continue;
+      }
+    }
+    pending.push(item);
+  }
+
+  /* 批量未覆盖/校验不过的条目走同步逐条（限并发） */
+  if (pending.length) {
+    if (method === "workers-ai-m2m100-batch") method = "workers-ai-m2m100-batch+sync-fallback";
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(SYNC_CONCURRENCY, pending.length) }, async () => {
+      while (cursor < pending.length) {
+        const item = pending[cursor++];
+        const out = await translateOne(ai, item);
+        if (out) {
+          results[item.idx] = out;
+          translated++;
+        } else {
+          failed++;
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  return { texts: results, translated, failed, method };
+}

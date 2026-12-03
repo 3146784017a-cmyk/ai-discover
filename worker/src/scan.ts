@@ -14,12 +14,15 @@
  */
 
 import { VENDORS, type SourceDef, type VendorDef } from "./sources";
+import { needsTranslation, translateTexts, type AiBindingLike } from "./translate";
 
 export interface Env {
   DB: D1Database;
   SCAN_TIMEZONE: string;
   /** 自调用 Service Binding（独立 invocation 推进下一组；缺失时回退普通 fetch） */
   SELF?: Fetcher;
+  /** Workers AI 绑定（英文→简体中文翻译；缺失时翻译回退原文，不丢数据） */
+  AI?: AiBindingLike;
 }
 
 /** Cron 链式调用的自调用源（手动扫描用请求自身的 origin） */
@@ -248,7 +251,7 @@ function looksLikeCode(s: string): boolean {
 
 /** 抓取样板残留（JS 提示/导航/页脚/文档索引等）：一律剥离，绝不入库充数 */
 const BOILERPLATE_RE =
-  /(you need to enable javascript|enable javascript to run|javascript is (required|disabled)|please enable|skip to (main )?content|skip navigation|fetch the complete documentation index|complete documentation index|llms\.txt|documentation index|use this file to discover|discover all available pages|before exploring further|copy (url|link) to clipboard|copy link|copied to clipboard|back to top|all rights reserved|copyright ©|privacy policy|terms of (service|use)|cookie (policy|settings|preferences)|we use cookies|subscribe to (our|the) newsletter|sign up for (our|the) newsletter|follow us on|share this (page|article)|related (articles|posts|stories)|you may also like|recommended for you|read next|table of contents|on this page|edit this page|was this (page|article) helpful|last updated on|printed from|跳过导航|回到顶部|隐私政策|服务条款|版权所有|订阅我们的|相关文章|推荐阅读)/i;
+  /(you need to enable javascript|enable javascript to run|javascript is (required|disabled)|please enable|skip to (main )?content|skip navigation|fetch the complete documentation index|complete documentation index|llms\.txt|documentation index|use this file to discover|discover all available pages|before exploring further|copy (url|link) to clipboard|copy link|copied to clipboard|back to (changelog|blog|news|home|top)|all rights reserved|copyright ©|privacy policy|terms of (service|use)|cookie (policy|settings|preferences)|we use cookies|subscribe to (our|the) newsletter|sign up for (our|the) newsletter|follow us on|share this (page|article)|related (articles|posts|stories)|you may also like|recommended for you|read next|table of contents|on this page|edit this page|was this (page|article) helpful|last updated on|printed from|跳过导航|回到顶部|隐私政策|服务条款|版权所有|订阅我们的|相关文章|推荐阅读)/i;
 
 /** 署名/分类样板行（如 "Engineering December 2, 2026 By Mistral"） */
 const BYLINE_RE =
@@ -520,6 +523,42 @@ function stripTitleSuffix(t: string): string {
   out = out.replace(/\s+(back to changelog|back|返回)\s*$/i, "").trim();
   out = out.replace(/\s*[-—]\s*[^-—]{2,40}\b(changelog|blog|news|newsroom|research|docs|documentation)\s*$/i, "").trim();
   out = out.replace(/\s*[-—]\s*(back|返回)\s*$/i, "").trim();
+  /* 尾随裸厂商名（列表页把站点名拼在标题尾，如「…levels of government Anthropic」）：
+     长标题才剥，避免误伤以厂商名为实义结尾的短标题；剥后仍须保留足够长度 */
+  if (out.length >= 40) {
+    const stripped = out
+      .replace(
+        /\s*[-—|]?\s*(Anthropic|OpenAI|Google|Microsoft|GitHub|GitLab|Cursor|Perplexity|Mistral|Meta|NVIDIA|DeepSeek|Kimi|Moonshot|Qwen|MiniMax|Baidu|Tencent|xAI|Grok|Copilot|Gemini|Claude|ChatGPT)\s*$/i,
+        "",
+      )
+      .trim();
+    if (stripped.length >= 30) out = stripped;
+  }
+  return out;
+}
+
+/** 摘要导航前缀剥离：详情页正文段常以站点导航文案开头（GitHub Changelog / MiniMax 产品簇），剥掉再判正文 */
+function stripNavPrefix(s: string): string {
+  let out = s.trim();
+  out = out.replace(/^github changelog\s+back to changelog\s*/i, "");
+  out = out.replace(/^changelog\s+back to changelog\s*/i, "");
+  out = out.replace(/^back to (changelog|blog|news|home)\s*/i, "");
+  out = out.replace(/^skip to (main )?content\s*/i, "");
+  out = out.replace(/^skip to navigation\s*/i, "");
+  /* 品牌词重复出现的首字母大写词簇（导航菜单拼缀，如「MiniMax M3.1 Flash MiniMax M3 …」） */
+  const tokens = out.split(/\s+/);
+  let run = 0;
+  const seen = new Set<string>();
+  let repeated = false;
+  for (const tok of tokens) {
+    if (!/^[A-Z0-9][\w.]*$/.test(tok)) break;
+    run++;
+    const low = tok.toLowerCase();
+    if (seen.has(low)) repeated = true;
+    seen.add(low);
+    if (run >= 8) break;
+  }
+  if (run >= 3 && repeated) out = tokens.slice(run).join(" ").trim();
   return out;
 }
 
@@ -610,7 +649,9 @@ function overlapsTitle(text: string, title: string): boolean {
   if (!a.size || !b.size) return false;
   let inter = 0;
   b.forEach((c) => { if (a.has(c)) inter++; });
-  return inter / b.size >= 0.85 && a.size <= b.size * 1.6;
+  /* 长度门槛按规范化文本长度而非字符集大小：英文长句必然与标题共享字母集，
+     用字符集大小会把正文摘要误判为标题重复而整段丢弃 */
+  return inter / b.size >= 0.85 && nt.length <= nb.length * 1.6;
 }
 
 /**
@@ -630,15 +671,20 @@ function pickSummary(title: string, candidates: string[], max = 220): string {
   const titleLike = (c: string) =>
     /tech blog|技术博客/i.test(c) && /tech blog|技术博客/i.test(title);
   for (const c of candidates) {
-    if (!c || isBoilerplate(c) || titleLike(c)) continue;
-    const rest = summaryMinusTitle(c, core);
-    if (isBoilerplate(rest) || looksLikeNav(rest)) continue;
+    if (!c) continue;
+    /* 先剥导航前缀再判定：带导航头的正文段不应被整段误杀，纯导航段剥后为空自然淘汰 */
+    const cClean = stripNavPrefix(c);
+    if (!cClean || isBoilerplate(cClean) || titleLike(cClean)) continue;
+    const rest = stripNavPrefix(summaryMinusTitle(cClean, core));
+    if (!rest || isBoilerplate(rest) || looksLikeNav(rest)) continue;
     if (rest.length >= 28 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
-    if (c.length >= 40 && !overlapsTitle(c, core) && rest.length >= 12) return finishSummary(rest, max);
+    if (cClean.length >= 40 && !overlapsTitle(cClean, core) && rest.length >= 12) return finishSummary(rest, max);
   }
   for (const c of candidates) {
-    if (!c || isBoilerplate(c) || titleLike(c)) continue;
-    const rest = summaryMinusTitle(c, core);
+    if (!c) continue;
+    const cClean = stripNavPrefix(c);
+    if (!cClean || isBoilerplate(cClean) || titleLike(cClean)) continue;
+    const rest = stripNavPrefix(summaryMinusTitle(cClean, core));
     if (isBoilerplate(rest) || looksLikeNav(rest)) continue;
     if (rest.length >= 25 && !overlapsTitle(rest, core)) return finishSummary(rest, max);
   }
@@ -890,7 +936,8 @@ function looksLikeNav(s: string): boolean {
   if (words.length < 4) return false;
   const cap = words.filter((w) => /^[A-Z]/.test(w)).length;
   if (words.length >= 6) return cap / words.length > 0.55;
-  return cap / words.length > 0.6 && !/[。！？.!?]/.test(s);
+  /* 句末标点须后跟空白/结尾：版本号里的点（M3.1）不是句子标点，不能让导航簇蒙混过关 */
+  return cap / words.length > 0.6 && !/[。！？]|[.!?](\s|$)/.test(s);
 }
 
 function extractReset(text: string, src: SourceDef, vendor: VendorDef): ResetCand | null {
@@ -1147,6 +1194,58 @@ export function sameResetProduct(a: string, b: string): boolean {
   return false;
 }
 
+interface DisplayJob {
+  /** 原文（来源语言，已清洗） */
+  original: string;
+  /** 已有行的当前展示值（无已有行时 null） */
+  prevDisplay: string | null;
+  /** 已有行的原文（无已有行时 null） */
+  prevOriginal: string | null;
+}
+
+/**
+ * 为一批字段计算中文展示值：
+ * - 原文已是中文（或只有专有名词）→ 原文即展示；
+ * - 已有行原文未变且展示已中文 → 复用旧译文，不重复调用翻译；
+ * - 其余送 Workers AI 翻译；失败回退（原文未变则旧展示，否则原文），存量修复下次重试。
+ */
+async function resolveDisplayFields(
+  env: Env,
+  jobs: DisplayJob[],
+): Promise<{ displays: string[]; translated: number; failed: number }> {
+  const displays: string[] = new Array(jobs.length).fill("");
+  const queueIdx: number[] = [];
+  jobs.forEach((j, i) => {
+    if (!needsTranslation(j.original)) {
+      displays[i] = j.original;
+      return;
+    }
+    if (j.prevDisplay && j.prevOriginal === j.original && !needsTranslation(j.prevDisplay)) {
+      displays[i] = j.prevDisplay;
+      return;
+    }
+    queueIdx.push(i);
+  });
+  let translated = 0;
+  let failed = 0;
+  if (queueIdx.length) {
+    const out = await translateTexts(env, queueIdx.map((i) => jobs[i].original));
+    queueIdx.forEach((jobIdx, k) => {
+      const t = out.texts[k];
+      const j = jobs[jobIdx];
+      if (t != null) {
+        displays[jobIdx] = t;
+        translated++;
+      } else {
+        failed++;
+        displays[jobIdx] =
+          j.prevDisplay && j.prevOriginal === j.original && j.prevDisplay ? j.prevDisplay : j.original;
+      }
+    });
+  }
+  return { displays, translated, failed };
+}
+
 export async function persistResults(env: Env, results: VendorResult[]): Promise<BatchCounts> {
   const now = Date.now();
   const counts: BatchCounts = { dealsNew: 0, dealsUpdated: 0, newsNew: 0 };
@@ -1174,17 +1273,19 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
 
   /* 写入前全表查重：唯一键 = vendor+规范化标题，其次同标题+同来源站。
      命中已有行（含种子行、旧格式 key 的行）一律 UPDATE，不再 INSERT 出第二张卡。 */
-  interface ExistingDeal { id: number; vendor_id: string; title: string; description: string; value_label: string; deadline_ms: number | null; dedupe_key: string; source_url: string }
+  interface ExistingDeal { id: number; vendor_id: string; title: string; description: string; eligibility: string; value_label: string; deadline_ms: number | null; dedupe_key: string; source_url: string; original_title: string; original_description: string; original_eligibility: string }
   const dealByKey = new Map<string, ExistingDeal>();
   const dealByVendorTitle = new Map<string, ExistingDeal>();
   const dealByTitleHost = new Map<string, ExistingDeal>();
   if (deals.length) {
     const { results: rows } = await env.DB.prepare(
-      "SELECT id, vendor_id, title, description, value_label, deadline_ms, dedupe_key, source_url FROM deals",
+      "SELECT id, vendor_id, title, description, eligibility, value_label, deadline_ms, dedupe_key, source_url, original_title, original_description, original_eligibility FROM deals",
     ).all<ExistingDeal>();
     for (const r of rows) {
       dealByKey.set(r.dedupe_key, r);
-      const nt = normTitle(r.title);
+      /* 去重口径以原文为准：展示标题是中文译文，不能拿来和英文候选比对；
+         尾随厂商名等拼缀先剥离，避免同一条目因后缀变体拆成两卡 */
+      const nt = normTitle(stripTitleSuffix(titleCore(r.original_title || r.title)));
       if (nt) {
         dealByVendorTitle.set(`${r.vendor_id}|${nt}`, r);
         const host = hostOfUrl(r.source_url);
@@ -1192,17 +1293,17 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       }
     }
   }
-  interface ExistingNews { id: number; vendor_id: string | null; title: string; summary: string; dedupe_key: string; source_url: string }
+  interface ExistingNews { id: number; vendor_id: string | null; title: string; summary: string; dedupe_key: string; source_url: string; original_title: string; original_summary: string }
   const newsByKey = new Map<string, ExistingNews>();
   const newsByVendorTitle = new Map<string, ExistingNews>();
   const newsByTitleHost = new Map<string, ExistingNews>();
   if (news.length) {
     const { results: rows } = await env.DB.prepare(
-      "SELECT id, vendor_id, title, summary, dedupe_key, source_url FROM news_items",
+      "SELECT id, vendor_id, title, summary, dedupe_key, source_url, original_title, original_summary FROM news_items",
     ).all<ExistingNews>();
     for (const r of rows) {
       newsByKey.set(r.dedupe_key, r);
-      const nt = normTitle(r.title);
+      const nt = normTitle(stripTitleSuffix(titleCore(r.original_title || r.title)));
       if (nt) {
         newsByVendorTitle.set(`${r.vendor_id ?? ""}|${nt}`, r);
         const host = hostOfUrl(r.source_url);
@@ -1212,9 +1313,14 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
   }
 
   const stmts: D1PreparedStatement[] = [];
-  for (const d of deals) {
-    const key = dedupeKey(d.vendorId, d.title);
-    const nt = normTitle(d.title);
+  /* 候选先以原文形态完成查重/变更判定，再批量翻译展示字段（原文列与展示列同批写入） */
+  interface DealEntry { d: DealCand; prev?: ExistingDeal; key: string; nextKey: string; changed: boolean; oTitle: string; oDesc: string; oElig: string }
+  const dealEntries: DealEntry[] = deals.map((d) => {
+    const oTitle = sanitizeText(d.title);
+    const oDesc = sanitizeText(d.description);
+    const oElig = sanitizeText(d.eligibility);
+    const key = dedupeKey(d.vendorId, oTitle);
+    const nt = normTitle(stripTitleSuffix(titleCore(oTitle)));
     const host = hostOfUrl(d.sourceUrl);
     const prev =
       dealByKey.get(key) ??
@@ -1222,95 +1328,135 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined);
     const changed =
       prev != null &&
-      (prev.title !== sanitizeText(d.title) ||
-        prev.description !== sanitizeText(d.description) ||
+      ((prev.original_title || prev.title) !== oTitle ||
+        (prev.original_description || prev.description) !== oDesc ||
         prev.value_label !== d.valueLabel ||
         prev.deadline_ms !== d.deadlineMs);
-    if (prev) {
+    const keyOwner = dealByKey.get(key);
+    const nextKey = prev ? (!keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
+    return { d, prev, key, nextKey, changed, oTitle, oDesc, oElig };
+  });
+  const dealDisplays = (
+    await resolveDisplayFields(
+      env,
+      dealEntries.flatMap((e) => [
+        { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
+        { original: e.oDesc, prevDisplay: e.prev?.description ?? null, prevOriginal: e.prev ? e.prev.original_description || e.prev.description : null },
+        { original: e.oElig, prevDisplay: e.prev?.eligibility ?? null, prevOriginal: e.prev ? e.prev.original_eligibility || e.prev.eligibility : null },
+      ]),
+    )
+  ).displays;
+  dealEntries.forEach((e, i) => {
+    const d = e.d;
+    const dTitle = dealDisplays[i * 3];
+    const dDesc = dealDisplays[i * 3 + 1];
+    const dElig = dealDisplays[i * 3 + 2];
+    if (e.prev) {
       counts.dealsUpdated++;
       /* 命中已有行：原地更新（保留 id/用户状态/发现时间）；key 归一为新格式（被占则保留旧 key） */
-      const keyOwner = dealByKey.get(key);
-      const nextKey = !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key;
       stmts.push(
         env.DB.prepare(
           `UPDATE deals SET vendor_id=?, title=?, kind=?, description=?, value_label=?, eligibility=?,
+             original_title=?, original_description=?, original_eligibility=?,
              claim_url=?, source_url=?, source_name=?, evidence=?, deadline_ms=?, points=?,
              has_update=CASE WHEN ? THEN 1 ELSE has_update END,
              dedupe_key=?, verified_at=?, updated_at=? WHERE id=?`,
         ).bind(
-          d.vendorId, sanitizeText(d.title), d.kind, sanitizeText(d.description), d.valueLabel,
-          sanitizeText(d.eligibility), d.claimUrl, d.sourceUrl, d.sourceName,
-          sanitizeText(d.evidence), d.deadlineMs, d.points, changed ? 1 : 0, nextKey, now, now, prev.id,
+          d.vendorId, dTitle, d.kind, dDesc, d.valueLabel, dElig,
+          e.oTitle, e.oDesc, e.oElig, d.claimUrl, d.sourceUrl, d.sourceName,
+          sanitizeText(d.evidence), d.deadlineMs, d.points, e.changed ? 1 : 0, e.nextKey, now, now, e.prev.id,
         ),
       );
     } else {
       counts.dealsNew++;
       stmts.push(
         env.DB.prepare(
-          `INSERT INTO deals (vendor_id, title, kind, description, value_label, eligibility, claim_url, source_url, source_name, evidence, deadline_ms, points, has_update, origin, dedupe_key, discovered_at, verified_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?, ?)
+          `INSERT INTO deals (vendor_id, title, kind, description, value_label, eligibility, original_title, original_description, original_eligibility, claim_url, source_url, source_name, evidence, deadline_ms, points, has_update, origin, dedupe_key, discovered_at, verified_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?, ?)
            ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, kind=excluded.kind, description=excluded.description,
-             value_label=excluded.value_label, eligibility=excluded.eligibility, claim_url=excluded.claim_url,
+             value_label=excluded.value_label, eligibility=excluded.eligibility,
+             original_title=excluded.original_title, original_description=excluded.original_description, original_eligibility=excluded.original_eligibility,
+             claim_url=excluded.claim_url,
              source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
              deadline_ms=excluded.deadline_ms, points=excluded.points,
              has_update=CASE WHEN ? THEN 1 ELSE deals.has_update END,
              verified_at=excluded.verified_at, updated_at=excluded.updated_at`,
         ).bind(
-          d.vendorId, sanitizeText(d.title), d.kind, sanitizeText(d.description), d.valueLabel,
-          sanitizeText(d.eligibility), d.claimUrl, d.sourceUrl, d.sourceName,
-          sanitizeText(d.evidence), d.deadlineMs, d.points, key, now, now, now, changed ? 1 : 0,
+          d.vendorId, dTitle, d.kind, dDesc, d.valueLabel, dElig,
+          e.oTitle, e.oDesc, e.oElig, d.claimUrl, d.sourceUrl, d.sourceName,
+          sanitizeText(d.evidence), d.deadlineMs, d.points, e.key, now, now, now, e.changed ? 1 : 0,
         ),
       );
     }
-  }
-  for (const n of news) {
-    const key = dedupeKey(n.vendorId, n.title);
-    const nt = normTitle(n.title);
+  });
+  interface NewsEntry { n: NewsCand; prev?: ExistingNews; key: string; nextKey: string; changed: boolean; oTitle: string; oSummary: string }
+  const newsEntries: NewsEntry[] = news.map((n) => {
+    const oTitle = sanitizeText(n.title);
+    const oSummary = sanitizeText(n.summary);
+    const key = dedupeKey(n.vendorId, oTitle);
+    const nt = normTitle(stripTitleSuffix(titleCore(oTitle)));
     const host = hostOfUrl(n.sourceUrl);
     const prev =
       newsByKey.get(key) ??
       newsByVendorTitle.get(`${n.vendorId}|${nt}`) ??
       (host ? newsByTitleHost.get(`${nt}|${host}`) : undefined);
     const changed =
-      prev != null && (prev.title !== sanitizeText(n.title) || prev.summary !== sanitizeText(n.summary));
-    if (prev) {
-      const keyOwner = newsByKey.get(key);
-      const nextKey = !keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key;
+      prev != null &&
+      ((prev.original_title || prev.title) !== oTitle || (prev.original_summary || prev.summary) !== oSummary);
+    const keyOwner = newsByKey.get(key);
+    const nextKey = prev ? (!keyOwner || keyOwner.id === prev.id ? key : prev.dedupe_key) : key;
+    return { n, prev, key, nextKey, changed, oTitle, oSummary };
+  });
+  const newsDisplays = (
+    await resolveDisplayFields(
+      env,
+      newsEntries.flatMap((e) => [
+        { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
+        { original: e.oSummary, prevDisplay: e.prev?.summary ?? null, prevOriginal: e.prev ? e.prev.original_summary || e.prev.summary : null },
+      ]),
+    )
+  ).displays;
+  newsEntries.forEach((e, i) => {
+    const n = e.n;
+    const dTitle = newsDisplays[i * 2];
+    const dSummary = newsDisplays[i * 2 + 1];
+    if (e.prev) {
       stmts.push(
         env.DB.prepare(
-          `UPDATE news_items SET vendor_id=?, title=?, summary=?, level=?, source_url=?, source_name=?,
+          `UPDATE news_items SET vendor_id=?, title=?, summary=?, original_title=?, original_summary=?, level=?, source_url=?, source_name=?,
              evidence=?, event_date=?, has_update=CASE WHEN ? THEN 1 ELSE has_update END,
              dedupe_key=?, updated_at=? WHERE id=?`,
         ).bind(
-          n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.level, n.sourceUrl,
-          n.sourceName, sanitizeText(n.evidence), n.eventDate, changed ? 1 : 0, nextKey, now, prev.id,
+          n.vendorId, dTitle, dSummary, e.oTitle, e.oSummary, n.level, n.sourceUrl,
+          n.sourceName, sanitizeText(n.evidence), n.eventDate, e.changed ? 1 : 0, e.nextKey, now, e.prev.id,
         ),
       );
     } else {
       counts.newsNew++;
       stmts.push(
         env.DB.prepare(
-          `INSERT INTO news_items (vendor_id, title, summary, level, source_url, source_name, evidence, event_date, has_update, origin, dedupe_key, discovered_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?)
-           ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary, level=excluded.level,
+          `INSERT INTO news_items (vendor_id, title, summary, original_title, original_summary, level, source_url, source_name, evidence, event_date, has_update, origin, dedupe_key, discovered_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'scan', ?, ?, ?)
+           ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, summary=excluded.summary,
+             original_title=excluded.original_title, original_summary=excluded.original_summary, level=excluded.level,
              source_url=excluded.source_url, source_name=excluded.source_name, evidence=excluded.evidence,
              event_date=excluded.event_date,
              has_update=CASE WHEN ? THEN 1 ELSE news_items.has_update END,
              updated_at=excluded.updated_at`,
         ).bind(
-          n.vendorId, sanitizeText(n.title), sanitizeText(n.summary), n.level, n.sourceUrl,
-          n.sourceName, sanitizeText(n.evidence), n.eventDate, key, now, now, changed ? 1 : 0,
+          n.vendorId, dTitle, dSummary, e.oTitle, e.oSummary, n.level, n.sourceUrl,
+          n.sourceName, sanitizeText(n.evidence), n.eventDate, e.key, now, now, e.changed ? 1 : 0,
         ),
       );
     }
-  }
+  });
 
   /* 重置规则：先按同产品匹配已有行（种子行优先），命中只刷新核实时间，
      不再生成第二行；未命中才按扫描 key 新增/更新。 */
   if (resets.length) {
-    interface ExistingReset { key: string; vendor_id: string; service: string; plan: string; rule_text: string }
+    interface ExistingReset { key: string; vendor_id: string; service: string; plan: string; rule_text: string; cycle: string }
     const { results: rows } = await env.DB.prepare(
-      "SELECT key, vendor_id, service, plan, rule_text FROM reset_rules",
+      "SELECT key, vendor_id, service, plan, rule_text, cycle FROM reset_rules",
     ).all<ExistingReset>();
     const byKey = new Map(rows.map((r) => [r.key, r]));
     for (const r of resets) {
@@ -1318,6 +1464,9 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       /* 同厂商优先；跨厂商只认同产品特征词（如 GitHub Copilot ↔ Microsoft Copilot） */
       const matched =
         own ??
+        rows.find(
+          (x) => x.key !== r.key && x.vendor_id === r.vendorId && x.cycle === r.cycle && sameResetProduct(x.service, r.service),
+        ) ??
         rows.find((x) => x.key !== r.key && x.vendor_id === r.vendorId && sameResetProduct(x.service, r.service)) ??
         rows.find((x) => x.key !== r.key && sameResetProduct(x.service, r.service));
       if (matched && matched.key !== r.key) {
@@ -1356,19 +1505,23 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     table: "deals" | "news_items",
     type: "deal" | "news",
     bodyCol: "description" | "summary",
+    obodyCol: "original_description" | "original_summary",
   ): Promise<void> => {
-    interface Row { id: number; vendor_id: string | null; title: string; body: string; source_url: string; discovered_at: number }
+    interface Row { id: number; vendor_id: string | null; title: string; original_title: string; body: string; obody: string; source_url: string; discovered_at: number; event_date: string }
     const { results: rows } = await env.DB.prepare(
-      `SELECT id, vendor_id, title, ${bodyCol} AS body, source_url, discovered_at FROM ${table}`,
+      `SELECT id, vendor_id, title, original_title, ${bodyCol} AS body, ${obodyCol} AS obody, source_url, discovered_at, ${table === "news_items" ? "event_date" : "'' AS event_date"} FROM ${table}`,
     ).all<Row>();
     const groups = new Map<string, Row[]>();
     for (const r of rows) {
-      const nt = normTitle(r.title);
+      /* 分组以原文标题为准（展示标题已译中文，同原文不同译法不能拆组）；
+         尾随厂商名拼缀先剥离，后缀变体归入同组 */
+      const nt = normTitle(stripTitleSuffix(titleCore(r.original_title || r.title)));
       if (!nt) continue;
       if (!groups.has(nt)) groups.set(nt, []);
       groups.get(nt)!.push(r);
     }
     const stmts: D1PreparedStatement[] = [];
+    const deletedIds = new Set<number>();
     for (const group of groups.values()) {
       if (group.length <= 1) continue;
       const clusters: Row[][] = [];
@@ -1383,10 +1536,14 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       for (const cluster of clusters) {
         if (cluster.length <= 1) continue;
         const best = [...cluster].sort(
-          (a, b) => (b.body?.length ?? 0) - (a.body?.length ?? 0) || a.discovered_at - b.discovered_at || a.id - b.id,
+          (a, b) =>
+            ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
+            a.discovered_at - b.discovered_at ||
+            a.id - b.id,
         )[0];
         for (const r of cluster) {
           if (r.id === best.id) continue;
+          deletedIds.add(r.id);
           stmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
           stmts.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
           stmts.push(env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id));
@@ -1394,9 +1551,107 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       }
     }
     if (stmts.length) await env.DB.batch(stmts);
+
+    /* 跨语言近重复合并：同厂商 + 同来源域 + 共享含数字的特征词（如 k3.1）与另一特征词
+       + 日期接近，且中英各一版（或同语言标题高度重合）→ 合并保留中文版。
+       典型：Kimi K3.1 Pro 英文 Tech Blog 与中文技术博客是同一篇的双语版 */
+    const survivors = rows.filter((r) => !deletedIds.has(r.id));
+    const STOP = new Set(["the", "a", "an", "of", "to", "in", "on", "for", "and", "with", "tech", "blog", "news", "update", "updates", "introducing", "announcing", "release", "releases", "now", "new", "is", "are", "our", "your"]);
+    const latinTokens = (t: string): Set<string> =>
+      new Set((t.toLowerCase().match(/[a-z0-9]+(?:\.[0-9]+)?/g) ?? []).filter((w) => w.length >= 2 && !STOP.has(w)));
+    const hanCount = (t: string): number => (t.match(/[\u3400-\u9fff]/g) ?? []).length;
+    const hanBigrams = (t: string): Set<string> => {
+      const han = [...t].filter((c) => /[\u3400-\u9fff]/.test(c));
+      const out = new Set<string>();
+      for (let i = 0; i + 1 < han.length; i++) out.add(han[i] + han[i + 1]);
+      return out;
+    };
+    const jaccard = (a: Set<string>, b: Set<string>): number => {
+      if (!a.size || !b.size) return 0;
+      let inter = 0;
+      a.forEach((x) => { if (b.has(x)) inter++; });
+      return inter / (a.size + b.size - inter);
+    };
+    const dateOf = (r: Row): number => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(r.event_date ?? "");
+      return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : r.discovered_at;
+    };
+    const windowMs = (table === "news_items" ? 3 : 7) * 24 * 3600 * 1000;
+    const parent = new Map<number, number>();
+    const find = (x: number): number => {
+      let root = x;
+      while (parent.get(root) !== root) root = parent.get(root)!;
+      return root;
+    };
+    for (const r of survivors) parent.set(r.id, r.id);
+    const byId = new Map(survivors.map((r) => [r.id, r]));
+    for (let i = 0; i < survivors.length; i++) {
+      for (let j = i + 1; j < survivors.length; j++) {
+        const a = survivors[i];
+        const b = survivors[j];
+        if (!a.vendor_id || a.vendor_id !== b.vendor_id) continue;
+        const hostA = hostOfUrl(a.source_url);
+        if (!hostA || hostA !== hostOfUrl(b.source_url)) continue;
+        if (Math.abs(dateOf(a) - dateOf(b)) > windowMs) continue;
+        const ta = latinTokens(a.original_title || a.title);
+        const tb = latinTokens(b.original_title || b.title);
+        const shared = [...ta].filter((w) => tb.has(w));
+        if (shared.length < 2 || !shared.some((w) => /\d/.test(w))) continue;
+        const hanA = hanCount(a.original_title || a.title) >= 2;
+        const hanB = hanCount(b.original_title || b.title) >= 2;
+        const crossLang = hanA !== hanB;
+        if (crossLang) {
+          /* 双语镜像的强信号：去语言前缀后 URL slug 一致（如 /blog/k31-pro ↔ /zh/blog/k31-pro）；
+             slug 不一致时须标题特征词高度重合，防止同模型不同主题被误并 */
+          const slugOf = (u: string): string => {
+            try {
+              return new URL(u).pathname
+                .toLowerCase()
+                .split("/")
+                .filter((seg) => seg && !["zh", "en", "zh-cn", "en-us", "cn"].includes(seg))
+                .join("/");
+            } catch {
+              return "";
+            }
+          };
+          const slugA = slugOf(a.source_url);
+          const slugEq = slugA !== "" && slugA === slugOf(b.source_url);
+          if (!slugEq && !(jaccard(ta, tb) >= 0.5 && shared.length >= 4)) continue;
+        } else {
+          if (jaccard(ta, tb) < 0.6) continue;
+          if (hanA && hanB && jaccard(hanBigrams(a.original_title || a.title), hanBigrams(b.original_title || b.title)) < 0.4) continue;
+        }
+        const ra = find(a.id);
+        const rb = find(b.id);
+        if (ra !== rb) parent.set(ra, rb);
+      }
+    }
+    const xClusters = new Map<number, Row[]>();
+    for (const r of survivors) {
+      const root = find(r.id);
+      xClusters.set(root, [...(xClusters.get(root) ?? []), byId.get(r.id)!]);
+    }
+    const xStmts: D1PreparedStatement[] = [];
+    for (const cluster of xClusters.values()) {
+      if (cluster.length <= 1) continue;
+      const best = [...cluster].sort(
+        (a, b) =>
+          Number(hanCount(b.original_title || b.title) >= 2) - Number(hanCount(a.original_title || a.title) >= 2) ||
+          ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
+          a.discovered_at - b.discovered_at ||
+          a.id - b.id,
+      )[0];
+      for (const r of cluster) {
+        if (r.id === best.id) continue;
+        xStmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
+        xStmts.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
+        xStmts.push(env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id));
+      }
+    }
+    if (xStmts.length) await env.DB.batch(xStmts);
   };
-  await mergeTable("deals", "deal", "description");
-  await mergeTable("news_items", "news", "summary");
+  await mergeTable("deals", "deal", "description", "original_description");
+  await mergeTable("news_items", "news", "summary", "original_summary");
 }
 
 /**
@@ -1641,6 +1896,7 @@ function trimTitleTail(t: string): string {
 
 function rowNeedsRepair(title: string, summary: string, valueLabel: string | null): boolean {
   if (isBoilerplate(summary) || isBoilerplate(title)) return true;
+  if (summary && stripNavPrefix(summary) !== summary.trim()) return true;
   if (titleCore(title) !== title.trim()) return true;
   if (stripTitleSuffix(title) !== title.trim()) return true;
   if (looksTruncatedTitle(title)) return true;
@@ -1663,36 +1919,90 @@ export async function repairStoredData(
   env: Env,
   limit = 6,
   reset = false,
-): Promise<{ processed: number; remaining: number; fixed: string[] }> {
+): Promise<{
+  processed: number;
+  remaining: number;
+  fixed: string[];
+  translated: number;
+  translationRemaining: number;
+  translationFailed: number;
+}> {
   const fixed: string[] = [];
   let processed = 0;
+  let translated = 0;
+  let translationFailed = 0;
   const now = Date.now();
-  if (reset) await setMeta(env, "repair_attempted", "[]");
+  if (reset) {
+    await setMeta(env, "repair_attempted", "[]");
+    await setMeta(env, "translation_attempts", "{}");
+  }
+  /* 先合并重复行（含跨语言近重复），后续清洗/翻译只处理保留行 */
+  await mergeDuplicateRows(env);
 
+  interface DealRowFull {
+    id: number; vendor_id: string; title: string; description: string; value_label: string;
+    eligibility: string; source_url: string; evidence: string;
+    original_title: string; original_description: string; original_eligibility: string;
+  }
+  interface NewsRowFull {
+    id: number; vendor_id: string; title: string; summary: string; source_url: string;
+    evidence: string; original_title: string; original_summary: string;
+  }
   const { results: dealRows } = await env.DB.prepare(
-    "SELECT id, vendor_id, title, description, value_label, eligibility, source_url, evidence FROM deals ORDER BY id",
-  ).all<{ id: number; vendor_id: string; title: string; description: string; value_label: string; eligibility: string; source_url: string; evidence: string }>();
+    "SELECT id, vendor_id, title, description, value_label, eligibility, source_url, evidence, original_title, original_description, original_eligibility FROM deals ORDER BY id",
+  ).all<DealRowFull>();
   const { results: newsRows } = await env.DB.prepare(
-    "SELECT id, vendor_id, title, summary, source_url, evidence FROM news_items ORDER BY id",
-  ).all<{ id: number; vendor_id: string; title: string; summary: string; source_url: string; evidence: string }>();
+    "SELECT id, vendor_id, title, summary, source_url, evidence, original_title, original_summary FROM news_items ORDER BY id",
+  ).all<NewsRowFull>();
 
-  /* 重复行合并：同标题核心只留信息最全的一条（有摘要优先，其次 id 小） */
+  /* 当前状态（展示 + 原文）：清洗与翻译回填都在这份状态上推进，最后统一落库 */
+  interface DealState {
+    id: number; vendor_id: string; title: string; description: string; eligibility: string;
+    oTitle: string; oDesc: string; oElig: string; value_label: string;
+  }
+  interface NewsState {
+    id: number; vendor_id: string; title: string; summary: string; oTitle: string; oSummary: string;
+  }
+  const dealState = new Map<number, DealState>(
+    dealRows.map((r) => [
+      r.id,
+      {
+        id: r.id, vendor_id: r.vendor_id, title: r.title, description: r.description ?? "",
+        eligibility: r.eligibility ?? "", oTitle: r.original_title || r.title,
+        oDesc: r.original_description || r.description || "",
+        oElig: r.original_eligibility || r.eligibility || "", value_label: r.value_label ?? "",
+      },
+    ]),
+  );
+  const newsState = new Map<number, NewsState>(
+    newsRows.map((r) => [
+      r.id,
+      {
+        id: r.id, vendor_id: r.vendor_id, title: r.title, summary: r.summary ?? "",
+        oTitle: r.original_title || r.title, oSummary: r.original_summary || r.summary || "",
+      },
+    ]),
+  );
+
+  /* 重复行合并：同原文标题核心只留信息最全的一条（原文正文长优先，其次 id 小） */
   const normKey = (t: string) => stripTitleSuffix(titleCore(t)).toLowerCase().replace(/[\s\p{P}]/gu, "");
-  const dedupeRows = async <T extends { id: number; title: string }>(
+  const dedupeRows = async <T extends { id: number }>(
     rows: T[],
     table: string,
     type: string,
     score: (r: T) => number,
+    keyOf: (r: T) => string,
+    labelOf: (r: T) => string,
   ): Promise<T[]> => {
     const groups = new Map<string, T[]>();
     for (const r of rows) {
-      const k = normKey(r.title);
+      const k = keyOf(r);
       if (!k) continue;
       groups.set(k, [...(groups.get(k) ?? []), r]);
     }
     const keep: T[] = [];
     for (const r of rows) {
-      const g = groups.get(normKey(r.title)) ?? [r];
+      const g = groups.get(keyOf(r)) ?? [r];
       if (g.length <= 1) { keep.push(r); continue; }
       const best = [...g].sort((a, b) => score(b) - score(a) || a.id - b.id)[0];
       if (r.id === best.id) keep.push(r);
@@ -1700,24 +2010,36 @@ export async function repairStoredData(
         await env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id).run();
         await env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id).run();
         await env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id).run();
-        fixed.push(`dedupe-${type}#${r.id} ${r.title.slice(0, 40)}`);
+        if (type === "deal") dealState.delete(r.id);
+        else newsState.delete(r.id);
+        fixed.push(`dedupe-${type}#${r.id} ${labelOf(r).slice(0, 40)}`);
       }
     }
     return keep;
   };
-  const dealRowsDeduped = await dedupeRows(dealRows, "deals", "deal", (r) => (r.description?.length ?? 0) + (r.value_label ? 10 : 0));
-  const newsRowsDeduped = await dedupeRows(newsRows, "news_items", "news", (r) => r.summary?.length ?? 0);
+  const dealRowsDeduped = await dedupeRows(
+    dealRows, "deals", "deal",
+    (r) => ((r.original_description || r.description)?.length ?? 0) + (r.value_label ? 10 : 0),
+    (r) => normKey(r.original_title || r.title),
+    (r) => r.original_title || r.title,
+  );
+  const newsRowsDeduped = await dedupeRows(
+    newsRows, "news_items", "news",
+    (r) => (r.original_summary || r.summary)?.length ?? 0,
+    (r) => normKey(r.original_title || r.title),
+    (r) => r.original_title || r.title,
+  );
 
   const attempted = new Set<string>(JSON.parse((await getMeta(env, "repair_attempted")) ?? "[]") as string[]);
-  const todoDeals = dealRowsDeduped.filter(
-    (r) => !attempted.has(`d${r.id}`) && rowNeedsRepair(r.title, r.description ?? "", r.value_label ?? ""),
-  );
-  const todoNews = newsRowsDeduped.filter(
-    (r) =>
-      !attempted.has(`n${r.id}`) &&
-      (rowNeedsRepair(r.title, r.summary ?? "", null) || !(r.summary ?? "").trim()),
-  );
-  let remaining = todoDeals.length + todoNews.length;
+  /* 清洗判定走原文：英文清洗启发式只对原文成立，中文译文不能触发重洗 */
+  const todoDeals = dealRowsDeduped.filter((r) => {
+    const st = dealState.get(r.id)!;
+    return !attempted.has(`d${r.id}`) && rowNeedsRepair(st.oTitle, st.oDesc, st.value_label);
+  });
+  const todoNews = newsRowsDeduped.filter((r) => {
+    const st = newsState.get(r.id)!;
+    return !attempted.has(`n${r.id}`) && (rowNeedsRepair(st.oTitle, st.oSummary, null) || !st.oSummary.trim());
+  });
 
   const fetchDetail = async (url: string): Promise<{ title: string | null; segs: string[] }> => {
     try {
@@ -1728,60 +2050,183 @@ export async function repairStoredData(
     }
   };
 
+  let processedDeals = 0;
+  let processedNews = 0;
   for (const r of todoDeals) {
     if (processed >= limit) break;
     processed++;
-    remaining--;
-    let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(r.title))));
-    let description = pickSummary(title, [r.description ?? "", r.evidence ?? ""]);
-    let valueLabel = r.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${r.eligibility ?? ""}`);
+    processedDeals++;
+    const st = dealState.get(r.id)!;
+    let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(st.oTitle))));
+    let description = pickSummary(title, [st.oDesc, r.evidence ?? ""]);
+    let valueLabel = st.value_label || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${st.oElig}`);
     if ((looksTruncatedTitle(title) || !description || !valueLabel || (title.length >= 35 && /[a-z]$/.test(title))) && r.source_url) {
       const d = await fetchDetail(r.source_url);
       title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
-      description = pickSummary(title, [r.description ?? "", ...d.segs]) || description;
+      description = pickSummary(title, [st.oDesc, ...d.segs]) || description;
       valueLabel = valueLabel || extractValueLabel(`${title} ${r.evidence ?? ""} ${description} ${d.segs.join(" ")}`);
     }
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
+    if (isBoilerplate(description) || looksLikeNav(description)) description = "";
+    const oTitle = sanitizeText(title);
+    const oDesc = sanitizeText(description);
+    const oElig = st.oElig;
+    const res = await resolveDisplayFields(env, [
+      { original: oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
+      { original: oDesc, prevDisplay: st.description, prevOriginal: st.oDesc },
+      { original: oElig, prevDisplay: st.eligibility, prevOriginal: st.oElig },
+    ]);
+    translated += res.translated;
+    translationFailed += res.failed;
+    const [dTitle, dDesc, dElig] = res.displays;
     await env.DB.prepare(
-      "UPDATE deals SET title=?, description=?, value_label=?, dedupe_key=?, updated_at=? WHERE id=?",
+      "UPDATE deals SET title=?, description=?, eligibility=?, original_title=?, original_description=?, original_eligibility=?, value_label=?, dedupe_key=?, updated_at=? WHERE id=?",
     )
-      .bind(sanitizeText(title), sanitizeText(description), valueLabel, dedupeKey(r.vendor_id, title), now, r.id)
+      .bind(dTitle, dDesc, dElig, oTitle, oDesc, oElig, valueLabel, dedupeKey(r.vendor_id, oTitle), now, r.id)
       .run()
       .catch(async () => {
         await env.DB.prepare(
-          "UPDATE deals SET title=?, description=?, value_label=?, updated_at=? WHERE id=?",
+          "UPDATE deals SET title=?, description=?, eligibility=?, original_title=?, original_description=?, original_eligibility=?, value_label=?, updated_at=? WHERE id=?",
         )
-          .bind(sanitizeText(title), sanitizeText(description), valueLabel, now, r.id)
+          .bind(dTitle, dDesc, dElig, oTitle, oDesc, oElig, valueLabel, now, r.id)
           .run();
       });
+    Object.assign(st, { title: dTitle, description: dDesc, eligibility: dElig, oTitle, oDesc, oElig, value_label: valueLabel });
     attempted.add(`d${r.id}`);
-    fixed.push(`deal#${r.id} ${title.slice(0, 40)}`);
+    fixed.push(`deal#${r.id} ${oTitle.slice(0, 40)}`);
   }
 
   for (const r of todoNews) {
     if (processed >= limit) break;
     processed++;
-    remaining--;
-    let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(r.title))));
-    let summary = pickSummary(title, [r.summary ?? "", r.evidence ?? ""]);
+    processedNews++;
+    const st = newsState.get(r.id)!;
+    let title = stripTitleSuffix(titleCore(dedupeTitleSelf(cleanText(st.oTitle))));
+    let summary = pickSummary(title, [st.oSummary, r.evidence ?? ""]);
     if ((looksTruncatedTitle(title) || !summary || (title.length >= 35 && /[a-z]$/.test(title))) && r.source_url) {
       const d = await fetchDetail(r.source_url);
       title = completeTitleFromSegs(fullerTitle(title, d.title), d.segs);
-      summary = pickSummary(title, [r.summary ?? "", ...d.segs]) || summary;
+      summary = pickSummary(title, [st.oSummary, ...d.segs]) || summary;
     }
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
-    await env.DB.prepare("UPDATE news_items SET title=?, summary=?, dedupe_key=?, updated_at=? WHERE id=?")
-      .bind(sanitizeText(title), sanitizeText(summary), dedupeKey(r.vendor_id, title), now, r.id)
+    if (isBoilerplate(summary) || looksLikeNav(summary)) summary = "";
+    const oTitle = sanitizeText(title);
+    const oSummary = sanitizeText(summary);
+    const res = await resolveDisplayFields(env, [
+      { original: oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
+      { original: oSummary, prevDisplay: st.summary, prevOriginal: st.oSummary },
+    ]);
+    translated += res.translated;
+    translationFailed += res.failed;
+    const [dTitle, dSummary] = res.displays;
+    await env.DB.prepare(
+      "UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=?, dedupe_key=?, updated_at=? WHERE id=?",
+    )
+      .bind(dTitle, dSummary, oTitle, oSummary, dedupeKey(r.vendor_id, oTitle), now, r.id)
       .run()
       .catch(async () => {
-        await env.DB.prepare("UPDATE news_items SET title=?, summary=?, updated_at=? WHERE id=?")
-          .bind(sanitizeText(title), sanitizeText(summary), now, r.id)
+        await env.DB.prepare(
+          "UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=?, updated_at=? WHERE id=?",
+        )
+          .bind(dTitle, dSummary, oTitle, oSummary, now, r.id)
           .run();
       });
+    Object.assign(st, { title: dTitle, summary: dSummary, oTitle, oSummary });
     attempted.add(`n${r.id}`);
-    fixed.push(`news#${r.id} ${title.slice(0, 40)}`);
+    fixed.push(`news#${r.id} ${oTitle.slice(0, 40)}`);
   }
 
+  /* 翻译回填：展示字段仍为英文的行逐字段送译（不受 repair_attempted 限制）；
+     同一原文连续失败 ≥3 次的字段跳过并计入残留，避免修复循环空转 */
+  const hashOf = (s: string): string => {
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return h.toString(36);
+  };
+  const tAttempts = JSON.parse((await getMeta(env, "translation_attempts")) ?? "{}") as Record<string, number>;
+  interface TJob { key: string; type: "deal" | "news"; id: number; field: string; original: string }
+  const tjobs: TJob[] = [];
+  for (const st of dealState.values()) {
+    if (needsTranslation(st.title)) tjobs.push({ key: `d${st.id}:title:${hashOf(st.oTitle)}`, type: "deal", id: st.id, field: "title", original: st.oTitle });
+    if (needsTranslation(st.description)) tjobs.push({ key: `d${st.id}:description:${hashOf(st.oDesc)}`, type: "deal", id: st.id, field: "description", original: st.oDesc });
+    if (needsTranslation(st.eligibility)) tjobs.push({ key: `d${st.id}:eligibility:${hashOf(st.oElig)}`, type: "deal", id: st.id, field: "eligibility", original: st.oElig });
+  }
+  for (const st of newsState.values()) {
+    if (needsTranslation(st.title)) tjobs.push({ key: `n${st.id}:title:${hashOf(st.oTitle)}`, type: "news", id: st.id, field: "title", original: st.oTitle });
+    if (needsTranslation(st.summary)) tjobs.push({ key: `n${st.id}:summary:${hashOf(st.oSummary)}`, type: "news", id: st.id, field: "summary", original: st.oSummary });
+  }
+  const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 3);
+  const capped = runnable.slice(0, 80);
+  if (capped.length) {
+    const out = await translateTexts(env, capped.map((j) => j.original));
+    const touchedDeals = new Set<number>();
+    const touchedNews = new Set<number>();
+    capped.forEach((j, k) => {
+      const t = out.texts[k];
+      if (t != null) {
+        translated++;
+        if (j.type === "deal") {
+          const st = dealState.get(j.id)!;
+          if (j.field === "title") st.title = t;
+          else if (j.field === "description") st.description = t;
+          else st.eligibility = t;
+          touchedDeals.add(j.id);
+        } else {
+          const st = newsState.get(j.id)!;
+          if (j.field === "title") st.title = t;
+          else st.summary = t;
+          touchedNews.add(j.id);
+        }
+      } else {
+        translationFailed++;
+        tAttempts[j.key] = (tAttempts[j.key] ?? 0) + 1;
+      }
+    });
+    const stmts: D1PreparedStatement[] = [];
+    for (const id of touchedDeals) {
+      const st = dealState.get(id)!;
+      stmts.push(
+        env.DB.prepare("UPDATE deals SET title=?, description=?, eligibility=?, updated_at=? WHERE id=?")
+          .bind(st.title, st.description, st.eligibility, now, id),
+      );
+    }
+    for (const id of touchedNews) {
+      const st = newsState.get(id)!;
+      stmts.push(
+        env.DB.prepare("UPDATE news_items SET title=?, summary=?, updated_at=? WHERE id=?")
+          .bind(st.title, st.summary, now, id),
+      );
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+    fixed.push(`translate-backfill fields=${capped.length} ok=${capped.length - (out.failed ?? 0)}`);
+  }
+  await setMeta(env, "translation_attempts", JSON.stringify(tAttempts));
+
+  /* 剩余量：清洗未跑完 + 仍有可重试的未译展示字段的行 */
+  let translationRemaining = 0;
+  const fieldLeft = (display: string, key: string): boolean =>
+    needsTranslation(display) && (tAttempts[key] ?? 0) < 3;
+  for (const st of dealState.values()) {
+    if (
+      fieldLeft(st.title, `d${st.id}:title:${hashOf(st.oTitle)}`) ||
+      fieldLeft(st.description, `d${st.id}:description:${hashOf(st.oDesc)}`) ||
+      fieldLeft(st.eligibility, `d${st.id}:eligibility:${hashOf(st.oElig)}`)
+    ) translationRemaining++;
+  }
+  for (const st of newsState.values()) {
+    if (
+      fieldLeft(st.title, `n${st.id}:title:${hashOf(st.oTitle)}`) ||
+      fieldLeft(st.summary, `n${st.id}:summary:${hashOf(st.oSummary)}`)
+    ) translationRemaining++;
+  }
+  const cleaningLeft = todoDeals.length - processedDeals + (todoNews.length - processedNews);
   await setMeta(env, "repair_attempted", JSON.stringify([...attempted]));
-  return { processed, remaining, fixed };
+  return {
+    processed,
+    remaining: cleaningLeft + translationRemaining,
+    fixed,
+    translated,
+    translationRemaining,
+    translationFailed,
+  };
 }

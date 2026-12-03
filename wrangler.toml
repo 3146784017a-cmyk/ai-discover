@@ -25,6 +25,10 @@ service = "ai-discover"
 [triggers]
 crons = ["0 4 * * *"]
 
+# Workers AI：英文内容译简体中文（M2M100 专用翻译模型，免费额度 10,000 Neurons/天）
+[ai]
+binding = "AI"
+
 # 非敏感环境变量（敏感值一律走 secret，不写在这里）
 [vars]
 SCAN_TIMEZONE = "Asia/Shanghai"
