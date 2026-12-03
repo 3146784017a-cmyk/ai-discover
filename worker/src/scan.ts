@@ -779,6 +779,8 @@ function polishZhText(s: string): string {
     .replace(/承包商购买/g, "承销商购买")
     .replace(/([A-Za-z]),([A-Z])/g, "$1, $2");
   out = stripSummaryTail(out);
+  /* 尾部标点簇规范化：译文把省略号渲染成「。..」时统一回单个「…」 */
+  out = out.replace(/。…$/, "…").replace(/([。．.])\.{1,2}$/, "…");
   out = out.replace(/[，、；：,;:]+(?=…?$)/, "").trim();
   return out;
 }
