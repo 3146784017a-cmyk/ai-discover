@@ -1732,7 +1732,7 @@ function newsCardHtml(item, opts = {}) {
     ${showClearX ? cardX(`清除这条大事（不再显示）：${item.title}`, dark, `data-action="news-x" data-id="${item.id}" data-next="cleared"`) : ""}
     ${glows}
     <div class="relative">
-      <div class="flex items-center gap-3 ${showX || showClearX ? "pr-11" : ""}">
+      <div class="flex items-center gap-2 ${showX || showClearX ? "pr-9" : ""}">
         ${vendorBlock(brand, 46)}
         <div class="news-meta">
           ${!isRead && !isDismissed ? `<span class="h-2 w-2 shrink-0 rounded-full" style="background:${dark ? "#64d2ff" : "var(--sys-blue)"}" aria-label="未读"></span>` : ""}
