@@ -1504,8 +1504,8 @@ function featuredCardHtml(deal) {
         <div class="pill-row featured-actions">
           ${fBtns.join("")}
           ${deal.source_url ? `<a class="featured-source-link" style="color:${dk ? "#8ab8ff" : "var(--link)"}" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">来源 →</a>` : ""}
+          ${fReadBtn}
         </div>
-        ${fReadBtn ? `<div class="pill-row pill-row-read">${fReadBtn}</div>` : ""}
         <div class="featured-valuerow">
           <p class="featured-status" style="color:${claimed ? (dk ? "#8df0a8" : "var(--green)") : txSub}">${claimed ? `✓ 已领取 · +${deal.points} 分` : "待领取"}</p>
           <div class="featured-value">

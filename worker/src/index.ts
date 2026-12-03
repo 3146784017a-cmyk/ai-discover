@@ -733,11 +733,92 @@ event_date: "2026-12-01",
 source_url: "https://www.marktechpost.com/category/technology/artificial-intelligence/language-model/",
 source_name: "MarkTechPost",
 },
+{
+dedupe_key: "seed:anthropic-claude-opus-5-5",
+vendor_id: "anthropic",
+title: "Claude Opus 5.5 发布：Fable 5.1 级性能，运行成本比 Opus 5 低 40%",
+summary:
+"9月22日 Anthropic 发布 Claude 5.5 家族首个模型 Opus 5.5：多数工作达到 Fable 5.1 水平，典型负载成本比 Opus 5 低 40%（输入 $4/百万、输出 $20/百万，缓存读取 $0.20/百万），输出速度快 30% 以上；智能体编码、计算机使用与知识工作基准领先，自动化行为审计为历来最佳。Pro/Max/Team 五小时限额同步上调，订阅用户另得一次可保存的限额重置。",
+level: "major",
+event_date: "2026-09-22",
+source_url: "https://www.anthropic.com/claude-opus-5-5",
+source_name: "Anthropic 官方",
+},
+{
+dedupe_key: "seed:minimax-m3-2026-06",
+vendor_id: "minimax",
+title: "MiniMax M3 发布：1M 上下文原生多模态，MSA 稀疏注意力",
+summary:
+"6月1日 MiniMax 发布旗舰模型 M3：约 428B 总参数、23B 激活的 MoE，自研 MSA 稀疏注意力实现 100 万 token 上下文（1M 处单 token 计算量为上代 1/20，预填充约 9 倍、解码约 15 倍加速），原生支持文本/图像/视频输入与桌面操作，SWE-Bench Pro 59.0%。权重已按 MiniMax Community License 开放，API 输入 $0.60/百万、输出 $2.40/百万。",
+level: "notable",
+event_date: "2026-06-01",
+source_url: "https://www.minimax.io/blog/minimax-m3",
+source_name: "MiniMax 官方",
+},
+{
+dedupe_key: "seed:minimax-music-3-0",
+vendor_id: "minimax",
+title: "MiniMax Music 3.0 开放权重：一次生成最长 5 分钟完整歌曲",
+summary:
+"8月13日 MiniMax 开放 Music 3.0 权重：约 11.1B 参数，由带段落标签的歌词与结构化音乐描述一次生成最长 5 分钟、32kHz 立体声完整歌曲（人声+编曲+制作）；8B 全局 LLM 规划结构、0.6B 局部模型补细节，附提示词改写工具。权重在 Hugging Face/GitHub/ModelScope，24GB 显存可跑；API 版 music-3.0 已于 7 月上线。",
+level: "notable",
+event_date: "2026-08-13",
+source_url: "https://www.minimax.io/blog/minimax-music-3-0-next-generation-open-weights-production-ready-versatile-music-model",
+source_name: "MiniMax 官方",
+},
+{
+dedupe_key: "seed:minimax-speech-2-8",
+vendor_id: "minimax",
+title: "MiniMax Speech 2.8 发布：原生音效标签与 10 秒声音克隆",
+summary:
+"1月23日 MiniMax 发布语音模型 Speech 2.8（HD/Turbo 双版本）：原生支持语气词、呼吸、停顿等音效标签，约 10 秒样本即可克隆声音，音频清理与跨语言口音表现提升；已上线 MiniMax Audio 与 API。",
+level: "normal",
+event_date: "2026-01-23",
+source_url: "https://www.minimax.io/news/minimax-speech-28",
+source_name: "MiniMax 官方",
+},
+{
+dedupe_key: "seed:github-opus-4-8-fast-deprecated",
+vendor_id: "github",
+title: "Claude Opus 4.8 (fast) 已于 11 月 30 日在 GitHub 全面弃用",
+summary:
+"11月30日起 GitHub 已在全部 Claude Opus 4.8 (fast) 体验中弃用该模型，包括 Copilot Chat、内联编辑、Ask 与 Agent 模式及代码补全。",
+level: "normal",
+event_date: "2026-11-30",
+source_url: "https://blog.github.com/changelog/2026-11-30-claude-opus-4-8-fast-deprecated-on-november-30-2026/",
+source_name: "GitHub Copilot",
+},
+{
+dedupe_key: "seed:github-secure-build-ai-code",
+vendor_id: "github",
+title: "AI 写更多代码时如何安全构建：GitHub 的分层检查方案",
+summary:
+"GitHub 指出 2026 年 1–10 月其检测到的漏洞超 2 亿个、同比翻倍，并给出分层方案：提交前用 /security-review 做本地安全审查，PR 阶段 CodeQL 与 AI Scanning 双路检查，存量代码用 Standard AI Scan 扫默认分支，重大发布可用 Deep Scan 深扫；所有发现汇入同一代码扫描待办并可走自动修复。",
+level: "normal",
+event_date: "2026-12-02",
+source_url: "https://blog.github.com/security/application-security/how-do-you-build-securely-when-ai-is-writing-more-of-the-code/",
+source_name: "GitHub 博客",
+},
+{
+dedupe_key: "seed:github-copilot-code-review-agents",
+vendor_id: "github",
+title: "Copilot 代码审查重构：多智能体评审 + 新增 Max 档",
+summary:
+"GitHub 用多个独立评审智能体（不同模型互补盲点）重构 Copilot 代码审查：Lite 4×GPT-5.6 Luna 投票聚合，Balanced 3×GPT-6.1 Sol 智能体聚合，新增 Max 档 8 个评审（GPT-6.1 Sol×4、Claude Opus 5.5×2、GPT-6 Astra×2）；线上实验显示 Max 召回 67%、精确率 73%，中位成本 $7.90/次、约 12 分钟。",
+level: "notable",
+event_date: "2026-11-30",
+source_url: "https://blog.github.com/ai-and-ml/github-copilot/more-agents-fewer-blind-spots-inside-github-copilot-code-review/",
+source_name: "GitHub 博客",
+},
 ];
 
 async function seedData(env: Env): Promise<void> {
+/* 墓碑：已被同题合并掉的种子行不再重插（防孪生复活 churn） */
+const tombRow = await env.DB.prepare("SELECT value FROM meta WHERE key='seed_tombstones'").first<{ value: string }>().catch(() => null);
+const tombstones = new Set<string>(tombRow ? (JSON.parse(tombRow.value) as string[]) : []);
 const stmts: D1PreparedStatement[] = [];
 for (const d of [...SEED_DEALS, ...IMPORTED_DEALS]) {
+if (tombstones.has(d.dedupe_key)) continue;
 stmts.push(
 env.DB.prepare(
 `INSERT OR IGNORE INTO deals (vendor_id, title, kind, description, value_label, eligibility, original_title, original_description, original_eligibility, claim_url, source_url, source_name, deadline_ms, points, origin, dedupe_key, discovered_at, verified_at, updated_at)
@@ -762,6 +843,7 @@ verified_at=MAX(reset_rules.verified_at, excluded.verified_at)`,
 );
 }
 for (const n of SEED_NEWS) {
+if (tombstones.has(n.dedupe_key)) continue;
 stmts.push(
 env.DB.prepare(
 `INSERT OR IGNORE INTO news_items (vendor_id, title, summary, original_title, original_summary, level, source_url, source_name, event_date, origin, dedupe_key, discovered_at, updated_at)
@@ -985,7 +1067,7 @@ async function radarPayload(env: Env): Promise<unknown> {
 const now = Date.now();
 const [dealRes, newsRes, resetRes, stateRes, favRes] = await Promise.all([
 env.DB.prepare("SELECT * FROM deals ORDER BY discovered_at DESC").all<Record<string, unknown>>(),
-env.DB.prepare("SELECT * FROM news_items ORDER BY event_date DESC, id DESC LIMIT 60").all<Record<string, unknown>>(),
+env.DB.prepare("SELECT * FROM news_items ORDER BY event_date DESC, id DESC LIMIT 120").all<Record<string, unknown>>(),
 env.DB.prepare("SELECT * FROM reset_rules ORDER BY id ASC").all<Record<string, unknown>>(),
 env.DB.prepare("SELECT * FROM item_states").all<{ item_type: string; item_id: number; state: string; state_at: number}>(),
 env.DB.prepare("SELECT * FROM favorites").all<{ item_type: string; item_id: number}>(),
@@ -1057,6 +1139,8 @@ b.score - a.score ||
 (a.d.expires_at?? Number.POSITIVE_INFINITY) - (b.d.expires_at?? Number.POSITIVE_INFINITY) ||
 b.d.discovered_at - a.d.discovered_at,
 )
+/* 精选同题去重守卫：同规范化标题只进一张，空位按评分顺序补位 */
+.filter((x, i, arr) => arr.findIndex((y) => y.d.title.replace(/[\s\p{P}]/gu, "").toLowerCase() === x.d.title.replace(/[\s\p{P}]/gu, "").toLowerCase()) === i)
 .slice(0, 5)
 .forEach((x) => featuredById.set(x.d.id, { score: x.score, reason: x.reason}));
 const dealsOut = deals.map((d) => {

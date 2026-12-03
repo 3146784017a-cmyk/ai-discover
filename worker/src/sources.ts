@@ -14,7 +14,7 @@
 
 export interface SourceDef {
   url: string;
-  kind: "rss" | "listing" | "promo" | "changelog";
+  kind: "rss" | "listing" | "promo" | "changelog" | "page";
   note: string;
   /** listing 专用：文章链接路径白名单（正则源字符串） */
   paths?: string[];
@@ -92,6 +92,11 @@ export const VENDORS: VendorDef[] = [
         kind: "listing",
         note: "官方新闻列表页",
         paths: ["^/news/", "^/research/", "^/claude-"],
+      },
+      {
+        url: "https://www.anthropic.com/claude-opus-5-5",
+        kind: "page",
+        note: "Opus 5.5 产品发布页直抓（不在新闻列表切片内，列表提取会漏）",
       },
       {
         url: "https://docs.anthropic.com/en/api/rate-limits",
@@ -316,6 +321,12 @@ export const VENDORS: VendorDef[] = [
     homepage: "https://www.minimaxi.com",
     claimHosts: ["minimaxi.com", "minimax.cn", "minimax.io", "hailuoai.video"],
     sources: [
+      {
+        url: "https://www.minimax.io/news",
+        kind: "listing",
+        note: "MiniMax 国际站新闻/研究列表（M3/Music 3.0/Speech 2.8 发布页在此）",
+        paths: ["^/news/", "^/blog/"],
+      },
       {
         url: "https://www.minimaxi.com/",
         kind: "listing",

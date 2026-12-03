@@ -40,7 +40,9 @@ const UA =
 export const SCAN_GROUPS: { key: string; label: string; vendors: string[]; scope: "deals" | "news" }[] = [
   { key: "intl-a", label: "海外组 · OpenAI/Google/Claude 等", vendors: ["openai", "google", "anthropic", "microsoft", "xai"], scope: "deals" },
   { key: "intl-b", label: "海外组 · Cursor/GitHub/Mistral 等", vendors: ["perplexity", "cursor", "github", "mistral", "meta", "nvidia"], scope: "deals" },
-  { key: "cn", label: "国产组 · 豆包/Kimi/通义/智谱等", vendors: ["doubao", "deepseek", "moonshot", "qwen", "zhipu", "minimax", "baidu", "harness", "tencent"], scope: "deals" },
+  /* 国产组拆两组链式推进：9 家并行单 invocation 子请求超 50 上限，MiniMax 每轮被饿死 */
+  { key: "cn-a", label: "国产组 A · 豆包/DeepSeek/Kimi/通义/智谱", vendors: ["doubao", "deepseek", "moonshot", "qwen", "zhipu"], scope: "deals" },
+  { key: "cn-b", label: "国产组 B · MiniMax/百度/Harness/腾讯", vendors: ["minimax", "baidu", "harness", "tencent"], scope: "deals" },
   { key: "news", label: "AI 大事组", vendors: [], scope: "news" },
 ];
 
@@ -831,6 +833,10 @@ function polishZhText(s: string): string {
     .replace(/计算机学分/g, "Computer 额度")
     .replace(/承包商充分行使/g, "承销商充分行使")
     .replace(/承包商购买/g, "承销商购买")
+    /* 英文词 New 残留（news 525「GLM-5.4 New」）：中文语境下译为「全新发布」 */
+    .replace(/(?<=[\u4e00-\u9fff0-9.])\s+New\s*$/g, " 全新发布")
+    .replace(/\bNew\s+(?=[\u4e00-\u9fff])/g, "全新")
+    .replace(/(?<=[\u4e00-\u9fff])\s+New\b/g, " 全新")
     .replace(/([A-Za-z]),([A-Z])/g, "$1, $2");
   out = stripSummaryTail(out);
   /* 尾部标点簇规范化：译文把省略号渲染成「。..」时统一回单个「…」 */
@@ -1186,6 +1192,11 @@ async function enrichNews(
       // 详情页失败则保留列表摘要（可为空，不复制标题充数）
     }
   }
+  /* 摘要兜底：详情补不到时用列表描述去标题后的实质部分，仍无则留空待 repair 回源 */
+  if (!summary.trim()) {
+    const rest = summaryMinusTitle(item.desc, title).trim();
+    if (rest.length >= 25) summary = rest;
+  }
   const level: NewsCand["level"] = MAJOR_KW.test(title)
     ? "major"
     : NOTABLE_KW.test(`${title} ${summary}`)
@@ -1228,6 +1239,15 @@ export async function scanVendor(vendor: VendorDef): Promise<VendorResult> {
         if (src.kind === "rss") items = parseRss(raw);
         else if (src.kind === "listing") items = extractListing(raw, src);
         else if (src.kind === "changelog") items = extractChangelog(htmlToText(raw), src.url);
+        else if (src.kind === "page") {
+          /* 产品发布页直抓：整页即一条新闻（标题取页标题，摘要取首个实质段落） */
+          const pt = extractPageTitle(raw);
+          const segs = segments(htmlToText(raw));
+          const first = segs.find((s) => s.length >= 40 && !looksLikeNav(s)) ?? "";
+          if (pt) {
+            items = [{ title: pt, link: src.url, desc: first, publishedAt: extractPublishedMeta(raw) }];
+          }
+        }
         for (const item of items) {
           // 礼品指南/购物清单类编辑内容不是可领取福利（哪怕提到折扣），归新闻
           if (GIFT_GUIDE_RE.test(item.title)) newsItems.push(item);
@@ -1276,7 +1296,11 @@ export async function scanVendor(vendor: VendorDef): Promise<VendorResult> {
       return /^(help|support)\./i.test(x.hostname) || /\/(help|support|hc)\//i.test(x.pathname);
     } catch { return false; }
   };
-  result.news = result.news.filter((n) => n.summary.trim().length >= 25 && !NEWS_JUNK_TITLE.test(n.title) && !isHelpUrl(n.sourceUrl));
+  /* 摘要短不等于垃圾：标题与来源合法的文章保留入库，摘要由 repair 回源补齐；
+     仅标题命中垃圾模式/帮助中心 URL/标题过短无实质内容时丢弃 */
+  result.news = result.news.filter(
+    (n) => !NEWS_JUNK_TITLE.test(n.title) && !isHelpUrl(n.sourceUrl) && (n.summary.trim().length >= 25 || n.title.trim().length >= 12),
+  );
   if (vendor.newsFilter) {
     const f = new RegExp(vendor.newsFilter, "i");
     result.news = result.news.filter((n) => f.test(`${n.title} ${n.summary}`));
@@ -1363,6 +1387,11 @@ async function resolveDisplayFields(
   const pending: boolean[] = new Array(jobs.length).fill(false);
   const queueIdx: number[] = [];
   jobs.forEach((j, i) => {
+    /* 空提取不得冲掉已有展示：重抓摘要为空时保留旧中文展示（防闸门隐藏/垃圾清理 churn） */
+    if (!j.original.trim() && j.prevDisplay && j.prevDisplay.trim()) {
+      displays[i] = j.prevDisplay;
+      return;
+    }
     if (!needsTranslation(j.original)) {
       displays[i] = j.original;
       return;
@@ -1751,6 +1780,59 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       `SELECT id, vendor_id, title, original_title, ${bodyCol} AS body, ${obodyCol} AS obody, source_url, discovered_at, dedupe_key, ${table === "news_items" ? "event_date" : "'' AS event_date"} FROM ${table}`,
     ).all<Row>();
     const isSeedRow = (r: Row): boolean => /^(seed|import):/.test(r.dedupe_key ?? "");
+    /* 同题簇合并为一（含全种子簇）：保留最早行保 id 稳定，正文取最全者，
+       被删行的用户状态/收藏迁移到保留行；种子行被合并时写入墓碑防 seedData 重插 */
+    const mergeCluster = async (cluster: Row[], out: D1PreparedStatement[]): Promise<void> => {
+      const seedRows = cluster.filter(isSeedRow);
+      const pool = seedRows.length > 0 ? seedRows : cluster;
+      const best = [...pool].sort((a, b) => a.discovered_at - b.discovered_at || a.id - b.id)[0];
+      const han = (t: string): number => (t.match(/[\u3400-\u9fff]/g) ?? []).length;
+      const titleDonor = [...cluster].sort(
+        (a, b) =>
+          Number(han(b.title) >= 2) - Number(han(a.title) >= 2) ||
+          Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
+            Number(!(looksTruncatedTitle(a.original_title || a.title) || zhTitleFragment(a.title))) ||
+          ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0),
+      )[0];
+      const bodyDonor = [...cluster].sort(
+        (a, b) => ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) || b.discovered_at - a.discovered_at,
+      )[0];
+      if (titleDonor.id !== best.id || bodyDonor.id !== best.id) {
+        out.push(
+          env.DB.prepare(`UPDATE ${table} SET title=?, original_title=?, ${bodyCol}=?, ${obodyCol}=? WHERE id=?`).bind(
+            titleDonor.title,
+            titleDonor.original_title || titleDonor.title,
+            bodyDonor.body,
+            bodyDonor.obody || bodyDonor.body,
+            best.id,
+          ),
+        );
+      }
+      const deadSeedKeys: string[] = [];
+      for (const r of cluster) {
+        if (r.id === best.id) continue;
+        deletedIds.add(r.id);
+        out.push(
+          env.DB.prepare(
+            "INSERT OR IGNORE INTO item_states (item_type, item_id, state, state_at) SELECT item_type, ?, state, state_at FROM item_states WHERE item_type=? AND item_id=?",
+          ).bind(best.id, type, r.id),
+        );
+        out.push(
+          env.DB.prepare(
+            "INSERT OR IGNORE INTO favorites (item_type, item_id) SELECT item_type, ? FROM favorites WHERE item_type=? AND item_id=?",
+          ).bind(best.id, type, r.id),
+        );
+        out.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
+        out.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
+        out.push(env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id));
+        if (isSeedRow(r)) deadSeedKeys.push(r.dedupe_key);
+      }
+      if (deadSeedKeys.length) {
+        const prev = new Set<string>(JSON.parse((await getMeta(env, "seed_tombstones")) ?? "[]") as string[]);
+        for (const k of deadSeedKeys) prev.add(k);
+        await setMeta(env, "seed_tombstones", JSON.stringify([...prev]));
+      }
+    };
     const groups = new Map<string, Row[]>();
     for (const r of rows) {
       /* 展示标题（中文）完全一致且同厂商 → 同一事件（导入中文原文 vs 扫描英文原文的跨语言对靠此归组） */
@@ -1790,27 +1872,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       }
       for (const cluster of clusters) {
         if (cluster.length <= 1) continue;
-        /* 种子行（含空间导入）永不作为去重删除对象：删了会被 seedData 重插，造成 id churn 与译文重置循环；
-           种子与扫描孪生时删扫描行；全种子簇整簇保留 */
-        const seedRows = cluster.filter(isSeedRow);
-        if (seedRows.length === cluster.length) continue;
-        const pool = seedRows.length > 0 ? seedRows : cluster;
-        const best = [...pool].sort(
-          (a, b) =>
-            /* 保留行优先标题完整者，其次最早发现（id 稳定、防代际 churn），正文长仅作末位参考 */
-            Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
-              Number(!(looksTruncatedTitle(a.original_title || a.title) || zhTitleFragment(a.title))) ||
-            a.discovered_at - b.discovered_at ||
-            ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
-            a.id - b.id,
-        )[0];
-        for (const r of cluster) {
-          if (r.id === best.id || isSeedRow(r)) continue;
-          deletedIds.add(r.id);
-          stmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
-          stmts.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
-          stmts.push(env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id));
-        }
+        await mergeCluster(cluster, stmts);
       }
     }
     if (stmts.length) await env.DB.batch(stmts);
@@ -1961,25 +2023,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     const xStmts: D1PreparedStatement[] = [];
     for (const cluster of xClusters.values()) {
       if (cluster.length <= 1) continue;
-      const seedRowsX = cluster.filter(isSeedRow);
-      if (seedRowsX.length === cluster.length) continue;
-      const poolX = seedRowsX.length > 0 ? seedRowsX : cluster;
-      const best = [...poolX].sort(
-        (a, b) =>
-          /* 保留行优先已译中文的展示标题（避免合并后整卡回英文再重译），其次最早发现保 id 稳定 */
-          Number(hanCount(b.title) >= 2) - Number(hanCount(a.title) >= 2) ||
-          Number(!(looksTruncatedTitle(b.original_title || b.title) || zhTitleFragment(b.title))) -
-            Number(!(looksTruncatedTitle(a.original_title || a.title) || zhTitleFragment(a.title))) ||
-          a.discovered_at - b.discovered_at ||
-          ((b.obody || b.body)?.length ?? 0) - ((a.obody || a.body)?.length ?? 0) ||
-          a.id - b.id,
-      )[0];
-      for (const r of cluster) {
-        if (r.id === best.id || isSeedRow(r)) continue;
-        xStmts.push(env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id));
-        xStmts.push(env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id));
-        xStmts.push(env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id));
-      }
+      await mergeCluster(cluster, xStmts);
     }
     if (xStmts.length) await env.DB.batch(xStmts);
   };
@@ -2340,14 +2384,22 @@ export async function repairStoredData(
   /* 先合并重复行（含跨语言近重复），后续清洗/翻译只处理保留行 */
   await mergeDuplicateRows(env);
 
-  /* 新闻垃圾清理：扫描灌入的帮助中心目录/空摘要条目删除（种子行不删，摘要另行恢复） */
+  /* 新闻垃圾清理：仅删标题命中垃圾模式/帮助中心 URL 的空摘要行；
+     摘要为空但标题与来源合法的文章保留，摘要由下方回源补齐（防 3299/3300 类误删） */
   {
     const { results: junkNews } = await env.DB.prepare(
-      "SELECT id, title, dedupe_key FROM news_items WHERE length(COALESCE(summary,'')) < 15 AND length(COALESCE(original_summary,'')) < 15",
-    ).all<{ id: number; title: string; dedupe_key: string }>();
+      "SELECT id, title, dedupe_key, source_url FROM news_items WHERE length(COALESCE(summary,'')) < 15 AND length(COALESCE(original_summary,'')) < 15",
+    ).all<{ id: number; title: string; dedupe_key: string; source_url: string }>();
     const JUNK = /\d+\s*篇文章|帮助中心|首页$|FAQs?$|登入|登录帐户|取消.*订阅|如何获得支持|开始使用|释放笔记|release notes|付款计划|帐户\s*&\s*登录|隐私与数据|订阅计划和收费|桌面应用程序|连接器与集成/i;
+    const isHelpUrl0 = (u: string): boolean => {
+      try {
+        const x = new URL(u);
+        return /^(help|support)\./i.test(x.hostname) || /\/(help|support|hc)\//i.test(x.pathname);
+      } catch { return false; }
+    };
     for (const r of junkNews) {
       if (/^(seed|import):/.test(r.dedupe_key ?? "")) continue;
+      if (!JUNK.test(r.title) && !isHelpUrl0(r.source_url ?? "")) continue;
       await env.DB.prepare("DELETE FROM news_items WHERE id=?").bind(r.id).run();
       await env.DB.prepare("DELETE FROM item_states WHERE item_type='news' AND item_id=?").bind(r.id).run();
       await env.DB.prepare("DELETE FROM favorites WHERE item_type='news' AND item_id=?").bind(r.id).run();
@@ -2451,15 +2503,29 @@ export async function repairStoredData(
     for (const r of rows) {
       const g = groups.get(keyOf(r)) ?? [r];
       if (g.length <= 1) { keep.push(r); continue; }
-      /* 种子行永不删（防 seedData 重插 churn）：组内有种子时只删非种子重复行 */
-      if (isSeed(r)) { keep.push(r); continue; }
-      const seedInGroup = g.some(isSeed);
-      const best = [...g].sort((a, b) => a.id - b.id || score(b) - score(a))[0];
-      if (!seedInGroup && r.id === best.id) keep.push(r);
+      /* 同题组只留一行（含全种子组）：种子优先、id 最小者保留；
+         被合并的种子行写墓碑防 seedData 重插，用户状态迁移到保留行 */
+      const seeds = g.filter(isSeed);
+      const best = [...(seeds.length ? seeds : g)].sort((a, b) => a.id - b.id || score(b) - score(a))[0];
+      if (r.id === best.id) keep.push(r);
       else {
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO item_states (item_type, item_id, state, state_at) SELECT item_type, ?, state, state_at FROM item_states WHERE item_type=? AND item_id=?",
+        ).bind(best.id, type, r.id).run();
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO favorites (item_type, item_id) SELECT item_type, ? FROM favorites WHERE item_type=? AND item_id=?",
+        ).bind(best.id, type, r.id).run();
         await env.DB.prepare(`DELETE FROM ${table} WHERE id=?`).bind(r.id).run();
         await env.DB.prepare("DELETE FROM item_states WHERE item_type=? AND item_id=?").bind(type, r.id).run();
         await env.DB.prepare("DELETE FROM favorites WHERE item_type=? AND item_id=?").bind(type, r.id).run();
+        if (isSeed(r)) {
+          const dk = (r as { dedupe_key?: string }).dedupe_key ?? "";
+          if (dk) {
+            const prev = new Set<string>(JSON.parse((await getMeta(env, "seed_tombstones")) ?? "[]") as string[]);
+            prev.add(dk);
+            await setMeta(env, "seed_tombstones", JSON.stringify([...prev]));
+          }
+        }
         if (type === "deal") dealState.delete(r.id);
         else newsState.delete(r.id);
         fixed.push(`dedupe-${type}#${r.id} ${labelOf(r).slice(0, 40)}`);
@@ -2538,7 +2604,9 @@ export async function repairStoredData(
     }
     if (valueLabelMalformed(valueLabel)) valueLabel = "";
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
-    if (isBoilerplate(description) || looksLikeNav(description)) description = "";
+    /* 清洗不得把已有正文写空：新提取为空/样板时保留存量原文（防空写触发删行 churn） */
+    if (!description.trim() && st.oDesc.trim()) description = st.oDesc;
+    if ((isBoilerplate(description) || looksLikeNav(description)) && st.oDesc.trim() && !isBoilerplate(st.oDesc) && !looksLikeNav(st.oDesc)) description = st.oDesc;
     preparedDeals.push({ r, oTitle: sanitizeText(title), oDesc: sanitizeText(description), oElig: st.oElig, valueLabel });
   }
   for (const r of todoNews) {
@@ -2555,7 +2623,9 @@ export async function repairStoredData(
       title = completeTitleFromText(title, `${st.oSummary} ${r.evidence ?? ""} ${d.segs.join(" ")}`);
     }
     if (looksTruncatedTitle(title)) title = trimTitleTail(title);
-    if (isBoilerplate(summary) || looksLikeNav(summary)) summary = "";
+    /* 清洗不得把已有摘要写空：回源补不到时保留存量摘要，空摘要合法行靠下轮再补 */
+    if (!summary.trim() && st.oSummary.trim()) summary = st.oSummary;
+    if ((isBoilerplate(summary) || looksLikeNav(summary)) && st.oSummary.trim() && !isBoilerplate(st.oSummary) && !looksLikeNav(st.oSummary)) summary = st.oSummary;
     preparedNews.push({ r, oTitle: sanitizeText(title), oSummary: sanitizeText(summary) });
   }
   if (preparedDeals.length || preparedNews.length) {

@@ -1067,8 +1067,8 @@ img, svg { display: block; vertical-align: middle; }
   position: relative;
   overflow: hidden;
   perspective: 1000px;
-  margin: 10px -4px 0;
-  padding: 10px 4px 16px;
+  margin: 8px -4px 0;
+  padding: 8px 4px 12px;
   touch-action: pan-y;
   cursor: grab;
   border-radius: 34px;
@@ -1085,14 +1085,13 @@ img, svg { display: block; vertical-align: middle; }
   transform-style: preserve-3d;
 }
 /* 每张等宽等高：占满容器（仅页面常规边距），相邻卡静止时完全不可见。
-   高度自适应（min-height 500、内容更高时整卡长高）：固定高 + 内容超预算时
-   底部价值行会被卡边（overflow:hidden）裁掉一半——改为卡随内容长高、
-   track 里各 slide 靠 flex stretch 等高，价值行永远完整落在卡内 */
+   卡高对齐空间版手机精选卡基准 420px（390px 宽量测：内容预算 415px，
+   min-height 420 兜底，内容更高时整卡长高不裁价值行） */
 .featured-slide {
   flex: 0 0 100%;
   width: 100%;
   height: auto;
-  min-height: 500px;
+  min-height: 420px;
   padding: 0 2px;
 }
 .featured-inner {
@@ -1145,7 +1144,7 @@ img, svg { display: block; vertical-align: middle; }
 }
 .featured-art {
   position: relative;
-  height: 84px;
+  height: 64px;
   flex: none;
   overflow: hidden;
   background: radial-gradient(120% 150% at 85% 0%, rgba(255,255,255,0.10), rgba(255,255,255,0) 55%);
@@ -1226,24 +1225,24 @@ img, svg { display: block; vertical-align: middle; }
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 14px 18px 16px;
+  padding: 12px 18px 14px;
   will-change: transform;
 }
 .featured-title {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 700;
   line-height: 1.35;
   letter-spacing: -0.015em;
   color: #ffffff;
-  height: 54px;
+  height: 52px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .featured-sub {
-  margin-top: 6px;
-  height: 30px;
+  margin-top: 5px;
+  height: 26px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1253,17 +1252,17 @@ img, svg { display: block; vertical-align: middle; }
   white-space: nowrap;
 }
 .featured-desc {
-  margin-top: 12px;
+  margin-top: 9px;
   font-size: 13.5px;
-  line-height: 1.55;
-  height: 63px;
+  line-height: 1.5;
+  height: 61px;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .featured-elig {
-  margin-top: 6px;
+  margin-top: 5px;
   font-size: 12px;
   line-height: 1.5;
   height: 18px;
@@ -1274,10 +1273,10 @@ img, svg { display: block; vertical-align: middle; }
 /* 底部双区：左操作/状态，右价值（眉题+强调色徽章+倒计时），细线分区 */
 .featured-bottom {
   margin-top: auto;
-  padding-top: 12px;
+  padding-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 /* ===== 动作区按钮系统（精选 + 蛋卡共用，2026-12-02 再排） =====
    按内容定宽（废弃均分）：每颗按钮按文字自然宽度排布，字号降一档，
@@ -1287,12 +1286,16 @@ img, svg { display: block; vertical-align: middle; }
    右端，与其余按钮同高同基线，不再一上一下错位。
    价值行独立在按钮行之下（featured-bottom 的 gap + 分隔线留呼吸空间）。 */
 .featured-actions .btn-base {
-  min-height: 42px;
+  min-height: 40px;
   padding-left: 8px;
   padding-right: 8px;
   font-size: 13px;
   white-space: nowrap;
 }
+/* 已读并入操作行右端（空间版排布），不再独占一行拉高卡片 */
+.featured-actions .pill-read { margin-left: auto; }
+.featured-actions { flex-wrap: wrap; }
+.featured-bottom .pill-row { margin-top: 0; }
 .featured-actions .featured-source-link { justify-self: start; min-height: 24px; }
 .deal-actions .btn-base {
   min-height: 40px;
@@ -1313,7 +1316,7 @@ img, svg { display: block; vertical-align: middle; }
 /* 底部下行：左=状态（中性小字），右=价值区（眉题+强调色徽章+倒计时横排），细线与操作行分隔 */
 .featured-valuerow {
   border-top: 1px solid rgba(255,255,255,0.14);
-  padding-top: 10px;
+  padding-top: 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
