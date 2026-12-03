@@ -110,7 +110,7 @@ function protectTerms(text: string): { text: string; terms: string[] } {
   });
   /* 数字/金额/百分比同样占位保护：机翻常把 72、4 这类数字改成中文数词或吞掉，
      占位后原样还原，number-lost 校验不再误杀（占位符自身编号的数字除外） */
-  out = out.replace(/\d+(?:\.\d+)?%?/g, (m, offset: number, str: string) => {
+  out = out.replace(/\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|\d+(?:\.\d+)?%?/g, (m, offset: number, str: string) => {
     if (/ZXQ$/.test(str.slice(Math.max(0, offset - 3), offset))) return m;
     const idx = terms.length;
     terms.push(m);
@@ -206,7 +206,14 @@ function cnParse(s: string): number | null {
   return seen ? total + cur : null;
 }
 function normalizeCnUnits(s: string): string {
-  let out = s.replace(/(\d+(?:\.\d+)?)\s*亿/g, (_, n) => String(Math.round(Number(n) * 1e8)));
+  /* 复合形式先合并：十一亿二千七百万 / 11亿2700万 → 1127000000 */
+  let out = s.replace(/([零〇一二两三四五六七八九十百千]+)\s*亿\s*([零〇一二两三四五六七八九十百千]+)\s*万/g, (m, a, b) => {
+    const va = cnParse(a);
+    const vb = cnParse(b);
+    return va == null || vb == null ? m : String(va * 1e8 + vb * 1e4);
+  });
+  out = out.replace(/(\d+(?:\.\d+)?)\s*亿\s*(\d+(?:\.\d+)?)\s*万/g, (_, a, b) => String(Math.round(Number(a) * 1e8 + Number(b) * 1e4)));
+  out = out.replace(/(\d+(?:\.\d+)?)\s*亿/g, (_, n) => String(Math.round(Number(n) * 1e8)));
   out = out.replace(/(\d+(?:\.\d+)?)\s*万/g, (_, n) => String(Math.round(Number(n) * 1e4)));
   out = out.replace(/([零〇一二两三四五六七八九十百千]+)\s*亿/g, (m, cn) => {
     const v = cnParse(cn);
@@ -251,7 +258,7 @@ function cnValueForm(n: number): string {
   return s.replace(/零+$/, "") || "零";
 }
 function cnSpellings(num: string): string[] {
-  const clean = num.replace(/%$/, "");
+  const clean = num.replace(/%$/, "").replace(/,/g, "");
   const out = new Set<string>();
   if (/^\d+$/.test(clean)) {
     out.add([...clean].map((c) => CN_DIGITS[Number(c)]).join("")); /* 逐字读法：二零二六 */
@@ -265,7 +272,7 @@ function cnSpellings(num: string): string[] {
 }
 function repairNumbers(source: string, out: string): string {
   let res = out;
-  const srcNums = [...new Set(source.match(/\d+(?:\.\d+)?%?/g) ?? [])];
+  const srcNums = [...new Set(source.match(/\d{1,3}(?:,\d{3})+(?:\.\d+)?%?|\d+(?:\.\d+)?%?/g) ?? [])];
   for (const num of srcNums) {
     if (res.includes(num)) continue;
     for (const spelling of cnSpellings(num)) {
