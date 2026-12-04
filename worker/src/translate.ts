@@ -521,29 +521,37 @@ async function runGoogleGtx(text: string): Promise<string | null> {
   chunks.push(rest);
   const parts: string[] = [];
   for (const chunk of chunks) {
-    try {
-      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
-      const resp = await withTimeout(fetch(url, { headers: { "user-agent": "Mozilla/5.0" } }), 12_000);
-      if (!resp.ok) {
-        lastFallbackError = `gtx-http-${resp.status}`;
-        return null;
-      }
-      const data = (await resp.json().catch(() => null)) as unknown;
-      const segs = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : null;
-      if (!segs) {
+    let chunkOut: string | null = null;
+    /* 双端点：clients5（dict-chrome-ex，限流较宽）优先，gtx 兜底 */
+    const endpoints = [
+      `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&q=${encodeURIComponent(chunk)}`,
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`,
+    ];
+    for (const url of endpoints) {
+      try {
+        const resp = await withTimeout(fetch(url, { headers: { "user-agent": "Mozilla/5.0" } }), 12_000);
+        if (!resp.ok) {
+          lastFallbackError = `gtx-http-${resp.status}`;
+          continue;
+        }
+        const data = (await resp.json().catch(() => null)) as unknown;
+        /* clients5 返回 ["译文"] 或 [[["译文","原文",...]]]；gtx 返回 [[["译文","原文",...]],...] */
+        let joined = "";
+        if (Array.isArray(data) && typeof data[0] === "string") joined = data[0];
+        else if (Array.isArray(data) && Array.isArray(data[0])) {
+          joined = (data[0] as unknown[]).map((s) => (Array.isArray(s) && typeof s[0] === "string" ? s[0] : "")).join("");
+        }
+        if (joined) {
+          chunkOut = joined;
+          break;
+        }
         lastFallbackError = "gtx-blocked";
-        return null;
+      } catch (e) {
+        lastFallbackError = `gtx-throw:${e instanceof Error ? e.message.slice(0, 40) : "err"}`;
       }
-      const joined = segs.map((s) => (Array.isArray(s) && typeof s[0] === "string" ? s[0] : "")).join("");
-      if (!joined) {
-        lastFallbackError = "gtx-empty";
-        return null;
-      }
-      parts.push(joined);
-    } catch (e) {
-      lastFallbackError = `gtx-throw:${e instanceof Error ? e.message.slice(0, 40) : "err"}`;
-      return null;
     }
+    if (!chunkOut) return null;
+    parts.push(chunkOut);
   }
   return parts.join("");
 }
