@@ -682,6 +682,9 @@ section.featured-section { margin-top: 31px; }
   /* 迷你顶栏总高（安全区 + 46px 标题行）：筛选行吸顶位置与之对齐，
      高度由 .mini-header-inner 的固定 46px 决定，不随字体行高漂移 */
   --mini-h: calc(env(safe-area-inset-top, 0px) + 46px);
+  /* 详情面板开关时整块顶栏的滑出距离：小标题条与筛选行共用同一位移，
+     刚性上移不分离（筛选行高约 53px，取 64px 留余量确保完全出屏） */
+  --topbar-exit: calc(var(--mini-h) + 64px);
 }
 .mini-header {
   position: fixed;
@@ -702,7 +705,7 @@ section.featured-section { margin-top: 31px; }
     0 10px 28px rgba(29, 29, 31, 0.10);
   opacity: 0;
   transform: translateY(-102%);
-  transition: opacity 0.3s ease, transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 0.28s ease, transform 0.3s cubic-bezier(0.32, 0.72, 0, 1);
   pointer-events: none;
 }
 /* 镜面光泽层：上半部一道渐隐反光，像玻璃表面 */
@@ -759,6 +762,7 @@ section.featured-section { margin-top: 31px; }
 @media (prefers-reduced-motion: reduce) {
   .page-title, .mini-header-title { animation: none !important; }
   .mini-header { transition: none !important; }
+  .chip-dock { transition: none !important; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .mini-header { background: #fbfbfd !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
@@ -2921,7 +2925,7 @@ body.is-scrolling .level-sweep {
    hero 下边距承担（见下） */
 /* 玻璃面挂在外层停靠容器 .chip-dock 上（内层 .chip-scroll 是横滚容器，
    overflow 会裁掉向上延伸的玻璃，故玻璃不能挂内层） */
-.chip-dock { position: sticky; top: var(--mini-h); z-index: 30; margin-top: 0; box-shadow: 0 10px 28px rgba(29, 29, 31, 0.10); }
+.chip-dock { position: sticky; top: var(--mini-h); z-index: 30; margin-top: 0; box-shadow: 0 10px 28px rgba(29, 29, 31, 0.10); transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.28s ease; }
 .chip-dock::before {
   content: "";
   position: absolute;
@@ -2955,6 +2959,29 @@ body.is-scrolling .level-sweep {
 }
 /* 筛选行流内上间距：原 mt-3 改挂 hero 下边距，吸顶时不产生额外缝 */
 .hero-panel:has(+ .chip-dock) { margin-bottom: 12px; }
+
+/* 详情面板开关时顶栏滑出/滑入（2026-12-04 用户手机实测）：此前顶栏
+   （z35/z30）只是被面板遮罩（z40）盖住，自身无显隐动画；关闭面板时
+   遮罩在约 250ms 后整体移除，顶栏玻璃一帧跳回，像卡帧。现在面板打开
+   时整块顶栏（小标题条 + 筛选行共用 --topbar-exit 同一位移，刚性上移
+   不分离）滑出屏幕，关闭时随遮罩淡出滑回原位；层级抬到遮罩之上、
+   面板之下（z42，面板层 z41 内的面板仍在其上），滑动全程可见。
+   时长 300ms 与面板开 280ms/关 240ms 对齐；面板打开期间筛选行不接收
+   点击，避免挡住遮罩的点外关闭。筛选行未吸顶（页面顶部）时不滑动，
+   仍由遮罩覆盖/揭示，避免流内位置平移穿过 hero 区 */
+body.sheet-open .mini-header { z-index: 42; }
+/* 面板层再抬一档：顶栏滑出/滑回途中与面板顶部短暂交叠时，面板始终在上，
+   顶栏玻璃不会盖住面板的把手与右上缩小钮 */
+body.sheet-open .sheet-wrap { z-index: 43; }
+body.sheet-open .mini-header.is-shown {
+  opacity: 0;
+  transform: translateY(calc(-1 * var(--topbar-exit)));
+}
+body.sheet-open .chip-dock { z-index: 42; pointer-events: none; }
+html.topbar-docked body.sheet-open .chip-dock {
+  opacity: 0;
+  transform: translateY(calc(-1 * var(--topbar-exit)));
+}
 
 /* 收藏胶囊：文字中性高对比（语义色只上星标图标），蓝面板上不再蓝字蓝底 */
 .sheet-panel.is-dark .pill-fav { color: #ffffff; background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.42); }
