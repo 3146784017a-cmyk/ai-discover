@@ -1551,7 +1551,7 @@ function featuredHtml(d) {
           )
           .join("")}</div>`
       : "";
-  return `<section class="group mt-6" aria-label="今日精选">
+  return `<section class="group mt-6 featured-section" aria-label="今日精选">
     <div class="flex items-center justify-between gap-3">
       <h2 class="featured-head"><span class="featured-head-main">今日精选</span><span class="featured-head-sub"> · 编辑推荐</span></h2>
       ${deals.length > 1 ? `<div class="hidden gap-2 opacity-0 transition-opacity duration-300 group-hover:opacity-100 md:flex">
@@ -2622,7 +2622,8 @@ function syncChipClips(animate) {
     const iy2 = Math.min(sy + sh, y + h);
     if (!animate) top.style.transition = "none";
     if (ix2 <= ix || iy2 <= iy) {
-      top.style.clipPath = `inset(0px 0px 0px ${sw}px)`;
+      /* +1：offsetWidth 取整会留 0.x px 白字细缝，多裁 1px 保证全隐 */
+      top.style.clipPath = `inset(0px 0px 0px ${sw + 1}px)`;
     } else {
       top.style.clipPath = `inset(${iy - sy}px ${sx + sw - ix2}px ${sy + sh - iy2}px ${ix - sx}px)`;
     }
@@ -2641,7 +2642,62 @@ function snapChipPill() {
   placeChipPill(btn, false);
   els.pill.style.opacity = "1";
   chipPillLive = true;
+  /* 胶囊就位后立刻规范化按钮行内样式：首屏渲染时 pill 未就位，选中
+     chip 带行内实色样式（含 color:#ffffff 兜底）；不清理的话，切换厂商
+     后该 chip 的行内白色会残留，底层文字变白字压浅底、整颗消失，
+     直到切页重渲染才恢复（2026-12-04 真机 bug 根因）。 */
+  updateChipActiveStyles();
   syncChipClips(false);
+}
+
+/* 胶囊滑动期间逐帧按胶囊真实矩形裁剪双层文字：CSS clip-path 过渡与
+   transform 过渡同曲线只能近似跟随（裁剪边界斜率与胶囊位移斜率不同，
+   胶囊宽度点击瞬间跳变也会造成一帧错位）；rAF 每帧读胶囊实际矩形
+   （含拉伸 scale）算交集写裁剪，揭示边界与胶囊边缘逐帧严丝合缝，
+   任何一帧白字只出现在胶囊覆盖处、深字只出现在未覆盖处。快速连点
+   时 token 作废旧循环，新循环按当前矩形继续跟随。循环结束（或 420ms
+   兜底超时）落定到几何终值，保证静止态精确。 */
+let chipClipDriveToken = 0;
+
+function syncChipClipsFromPillRect() {
+  const els = chipEls();
+  if (!els || !els.pill) return;
+  const pr = els.pill.getBoundingClientRect();
+  for (const btn of els.buttons) {
+    const stack = btn.querySelector(".chip-stack");
+    const top = btn.querySelector(".chip-layer-top");
+    if (!stack || !top) continue;
+    const sr = stack.getBoundingClientRect();
+    const ix = Math.max(sr.left, pr.left);
+    const iy = Math.max(sr.top, pr.top);
+    const ix2 = Math.min(sr.right, pr.right);
+    const iy2 = Math.min(sr.bottom, pr.bottom);
+    top.style.transition = "none";
+    if (ix2 <= ix || iy2 <= iy) {
+      top.style.clipPath = `inset(0px 0px 0px ${sr.width}px)`;
+    } else {
+      top.style.clipPath = `inset(${iy - sr.top}px ${sr.right - ix2}px ${sr.bottom - iy2}px ${ix - sr.left}px)`;
+    }
+  }
+}
+
+function driveChipClips() {
+  const token = ++chipClipDriveToken;
+  syncChipClipsFromPillRect();
+  const t0 = performance.now();
+  const step = () => {
+    if (token !== chipClipDriveToken) return;
+    syncChipClipsFromPillRect();
+    if (performance.now() - t0 < 360) {
+      requestAnimationFrame(step);
+    } else {
+      syncChipClips(false);
+    }
+  };
+  requestAnimationFrame(step);
+  setTimeout(() => {
+    if (token === chipClipDriveToken) syncChipClips(false);
+  }, 420);
 }
 
 function animateChipPillTo(key, dist) {
@@ -2664,7 +2720,7 @@ function animateChipPillTo(key, dist) {
     chipStretching = false;
   }, 320);
   placeChipPill(btn, true);
-  syncChipClips(true);
+  driveChipClips();
 }
 
 function updateChipActiveStyles() {
@@ -2681,12 +2737,17 @@ function updateChipActiveStyles() {
       btn.style.boxShadow = "none";
       btn.style.backdropFilter = "none";
       btn.style.webkitBackdropFilter = "none";
-    } else {
+      /* 文字色归双层裁剪管，按钮行内 color 必须清掉：首屏兜底样式
+         写入的 color:#ffffff 若残留，胶囊移走后底层文字仍是白字
+         压浅底（2026-12-04「全部厂商」文字消失 bug）。 */
+      btn.style.color = "";
+    } else if (!isActive) {
       btn.style.background = "";
       btn.style.borderColor = "";
       btn.style.boxShadow = "";
       btn.style.backdropFilter = "";
       btn.style.webkitBackdropFilter = "";
+      btn.style.color = "";
     }
   }
 }

@@ -110,10 +110,13 @@ img, svg { display: block; vertical-align: middle; }
   font-variant-numeric: tabular-nums;
 }
 .section-title { font-size: 21px; font-weight: 700; letter-spacing: -0.018em; line-height: 1.3; }
-/* 今日精选标题行（与空间版一致）：整行蓝色小字「今日精选 · 编辑推荐」 */
-.featured-head { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.35; color: var(--text); }
+/* 今日精选标题行（与空间版一致）：「今日精选」黑色 +「编辑推荐」蓝色，同为 20px/700；
+   行高与字距对齐空间版标题体系（section-title 1.3 / -0.018em） */
+.featured-head { font-size: 20px; font-weight: 700; letter-spacing: -0.018em; line-height: 1.3; color: var(--text); }
 .featured-head-main { color: var(--text); }
 .featured-head-sub { color: var(--link); }
+/* 精选区与上方厂商行、标题与卡片的间距对齐空间参考截图（墨迹距约 32 / 24px） */
+.featured-section { margin-top: 22px; }
 .card-title { font-size: 16.5px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.4; }
 .body-text { font-size: 14.5px; font-weight: 400; line-height: 1.55; }
 /* 正文截断统一带省略号：卡面标题 2 行、摘要 3 行、领取条件 2 行，
@@ -679,16 +682,16 @@ img, svg { display: block; vertical-align: middle; }
   right: 0;
   z-index: 35;
   padding-top: env(safe-area-inset-top, 0px);
-  /* 中性高不透明底：下方卡片的橙/蓝/绿不染到标题栏；saturate 压到 1.1，
-     只保留 blur 与顶部高光边，玻璃质感在、透色不在 */
-  background: rgba(245, 245, 247, 0.94);
-  -webkit-backdrop-filter: blur(22px) saturate(1.1);
-  backdrop-filter: blur(22px) saturate(1.1);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.55);
+  /* Liquid Glass 磨砂（与空间版一致）：半透明填充 + backdrop blur/saturate，
+     内容从其下滚过时可见模糊透视与底色晕染；顶部镜面高光边 + 底部发丝线收边 */
+  background: rgba(245, 245, 247, 0.64);
+  -webkit-backdrop-filter: blur(20px) saturate(1.8);
+  backdrop-filter: blur(20px) saturate(1.8);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.45);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 0 rgba(60, 60, 67, 0.06),
-    0 10px 28px rgba(29, 29, 31, 0.08);
+    0 1px 0 rgba(60, 60, 67, 0.08),
+    0 10px 28px rgba(29, 29, 31, 0.10);
   opacity: 0;
   transform: translateY(-102%);
   transition: opacity 0.3s ease, transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
@@ -700,7 +703,7 @@ img, svg { display: block; vertical-align: middle; }
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 48%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.30) 0%, rgba(255, 255, 255, 0) 52%);
 }
 .mini-header.is-shown { opacity: 1; transform: translateY(0); }
 .mini-header-inner {
@@ -743,15 +746,15 @@ img, svg { display: block; vertical-align: middle; }
 @media (prefers-reduced-transparency: reduce) {
   .mini-header { background: #fbfbfd !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
-/* 深色模式：顶栏与底栏同为中性高不透明底（不透卡片色），文字切浅色保持可读 */
+/* 深色模式：顶栏同为半透明磨砂玻璃（内容透视可见），文字切浅色保持可读 */
 @media (prefers-color-scheme: dark) {
   .mini-header {
-    background: rgba(14, 14, 18, 0.92);
-    -webkit-backdrop-filter: blur(22px) saturate(1.1);
-    backdrop-filter: blur(22px) saturate(1.1);
+    background: rgba(16, 16, 20, 0.55);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
     border-bottom-color: rgba(255, 255, 255, 0.14);
   }
-  .mini-header::before { background: linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 48%); }
+  .mini-header::before { background: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0) 52%); }
   .mini-header-title { color: #ffffff; }
   .mini-header-count { color: rgba(255, 255, 255, 0.6); }
   .mini-header-count b { color: #ffffff; }
@@ -1067,7 +1070,7 @@ img, svg { display: block; vertical-align: middle; }
   position: relative;
   overflow: hidden;
   perspective: 1000px;
-  margin: 8px -4px 0;
+  margin: 11px -4px 0;
   padding: 8px 4px 12px;
   touch-action: pan-y;
   cursor: grab;
@@ -2287,13 +2290,17 @@ body.is-scrolling .level-sweep {
   gap: 0.4rem;
   white-space: nowrap;
 }
+/* 底层永远是未选中深色版：颜色直给，不继承按钮行内 color——首屏兜底
+   样式曾把 color:#ffffff 写在按钮上，胶囊移走后残留成白字压浅底
+   （2026-12-04 真机 bug）；直给后任何行内残留都影响不到底层可读性 */
+.chip-layer-base { color: var(--text); }
 .chip-layer-top {
   position: absolute;
   inset: 0;
   clip-path: inset(0px 0px 0px 100%);
   pointer-events: none;
-  /* 与 .chip-pill 的 transform 过渡同一曲线同一时长：揭示边界与胶囊
-     边缘逐帧同行 */
+  /* 滑动期间裁剪由 JS rAF 按胶囊真实矩形逐帧驱动（driveChipClips，
+     驱动时行内 transition:none）；此处过渡仅作无驱动路径的兜底 */
   transition: clip-path 0.3s cubic-bezier(0.34, 1.25, 0.4, 1);
 }
 /* chip 行内 is-active 不再提供底色/文字色：底色归胶囊、文字色归双层裁剪。
@@ -2858,7 +2865,7 @@ body.is-scrolling .level-sweep {
 .news-vendor { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .news-source { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .news-actions .btn-pill { flex: none; }
-.section-title { font-size: 22px; }
+.section-title { font-size: 21px; }
 #sortSelect {
   appearance: none; -webkit-appearance: none; padding-right: 28px; font-size: 13.5px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' width='12' height='12'%3E%3Cpath d='M7 4 L12 9 L17 4 M7 20 L12 15 L17 20' fill='none' stroke='%238e8e93' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
