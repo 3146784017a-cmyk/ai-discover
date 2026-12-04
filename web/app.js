@@ -1448,10 +1448,12 @@ function chipsHtml() {
     buttons.push(chipButtonHtml(v.key, v.label, brandFor(v.key, v.label), vendorThemeForKey(v.key)));
   }
   const color = chipPillColor();
-  return `<div class="chip-scroll -mx-5 mt-3 px-5" role="group" aria-label="按厂商筛选">
-    <div id="chipRow" class="chip-row relative flex w-max items-center gap-2 pb-1">
-      <span id="chipPill" aria-hidden="true" class="chip-pill${chipStretching ? " is-stretch" : ""}${isDarkPill(color) ? " is-dark-pill" : ""}" style="background-color:${esc(color)};border-color:${color === "#ffffff" ? "rgba(60,60,67,0.28)" : "transparent"};opacity:${chipPillLive ? 1 : 0}"></span>
-      ${buttons.join("")}
+  return `<div class="chip-dock -mx-5">
+    <div class="chip-scroll px-5" role="group" aria-label="按厂商筛选">
+      <div id="chipRow" class="chip-row relative flex w-max items-center gap-2 pb-1">
+        <span id="chipPill" aria-hidden="true" class="chip-pill${chipStretching ? " is-stretch" : ""}${isDarkPill(color) ? " is-dark-pill" : ""}" style="background-color:${esc(color)};border-color:${color === "#ffffff" ? "rgba(60,60,67,0.28)" : "transparent"};opacity:${chipPillLive ? 1 : 0}"></span>
+        ${buttons.join("")}
+      </div>
     </div>
   </div>`;
 }
@@ -2113,7 +2115,9 @@ function tabBarHtml(d) {
 }
 
 function miniHeaderHtml(d) {
-  return `<div class="mini-header" id="miniHeader" aria-hidden="true">
+  /* 有厂商筛选行时顶栏与筛选行合成一块连续玻璃（has-chips 去顶栏底边） */
+  const hasChips = !!(d && state.tab !== "mine" && state.data?.vendors?.length > 1);
+  return `<div class="mini-header${hasChips ? " has-chips" : ""}" id="miniHeader" aria-hidden="true">
     <div class="mini-header-inner">
       <span class="mini-header-title" id="miniTitle">${esc(TAB_TITLES[state.tab])}</span>
       ${d && d.pendingDeals.length > 0 ? `<span class="mini-header-count">今日 <b>${d.pendingDeals.length}</b> 个鸡蛋</span>` : ""}
@@ -4054,6 +4058,13 @@ let scrollEndTimer = null;
 function updateMiniHeader() {
   const mh = document.getElementById("miniHeader");
   if (mh) mh.classList.toggle("is-shown", window.scrollY > 96);
+  /* 筛选行吸顶贴合顶栏时，整块顶栏只用筛选行的一面玻璃（CSS .topbar-docked）：
+     两面独立玻璃在接缝处模糊边缘采样不一致会露出色阶/透色缝，一面玻璃无接缝 */
+  const cs = document.querySelector(".chip-dock");
+  /* 用 offsetHeight（布局高，不受滑入 transform 影响）判贴合：滑入动画中途
+     getBoundingClientRect 的底边还没到位，会误判未贴合且停滚后不再纠正 */
+  const docked = !!(mh && cs && cs.getBoundingClientRect().top <= mh.offsetHeight + 0.5);
+  document.documentElement.classList.toggle("topbar-docked", docked);
 }
 
 function onScroll() {
