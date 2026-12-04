@@ -115,11 +115,11 @@ img, svg { display: block; vertical-align: middle; }
 /* featured-head 对齐空间现行小字版（2026-12-04 用户定）：空间参考截图实测
    12px/600、两段同蓝 #0165cc（核心像素采样）、字距约 -0.015em、行高 17px；
    墨迹距：厂商行→标题 36px、标题→精选卡 21px（margin 按半行距 3.6px 折算） */
-.featured-head { font-size: 12px; font-weight: 600; letter-spacing: -0.015em; line-height: 17px; color: #0165cc; margin: 0 0 17px; }
+.featured-head { font-size: 12px; font-weight: 600; letter-spacing: -0.015em; line-height: 17px; color: #0165cc; margin: 0 0 13px -2px; }
 .featured-head-main { color: #0165cc; }
 .featured-head-sub { color: #0165cc; }
 /* 元素+类选择器压过后置的 .mt-6 工具类 */
-section.featured-section { margin-top: 32px; }
+section.featured-section { margin-top: 31px; }
 .card-title { font-size: 16.5px; font-weight: 600; letter-spacing: -0.012em; line-height: 1.4; }
 .body-text { font-size: 14.5px; font-weight: 400; line-height: 1.55; }
 /* 正文截断统一带省略号：卡面标题 2 行、摘要 3 行、领取条件 2 行，
