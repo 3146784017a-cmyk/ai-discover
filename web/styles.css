@@ -2902,3 +2902,30 @@ body.is-scrolling .level-sweep {
 
 .reset-card .glass-chip { font-size: 11px; padding: 3px 8px; white-space: nowrap; }
 .reset-vendor { font-size: 12.5px; }
+
+/* 高频双按钮小幅放大（2026-12-04 用户手机终验）：「去领取」「已读」是最高频
+   点击，原尺寸偏小不好点。双按钮热区升到 ≥44px 并加宽（主按钮更宽、
+   已读与主按钮齐高），其余次级按钮保持原尺寸与玻璃质感；精选卡总高仍
+   420px，增量由 art 高度与底部间距吸收，不挤压摘要区 */
+.pill-claim, .pill-claim-f { height: 46px; padding: 0 18px; font-size: 14.5px; }
+.pill-read { height: 46px; padding: 0 16px; }
+@media (max-width: 560px) {
+  /* 精选卡：次级胶囊 40px，双主按钮 44px 齐高加宽，单行不挤 */
+  .featured-actions .btn-pill { height: 40px; min-height: 40px; }
+  .featured-actions { gap: 5px; }
+  .featured-actions .pill-claim,
+  .featured-actions .pill-claim-f { height: 44px; min-height: 44px; padding: 0 15px; font-size: 13.5px; min-width: 80px; }
+  .featured-actions .pill-read { height: 44px; min-height: 44px; padding: 0 13px; font-size: 13.5px; min-width: 60px; }
+  /* 卡高吸收：按钮行 +6px，art -4px、底部间距 -2px，总高不变 */
+  .featured-art { height: 52px; }
+  .featured-bottom { gap: 7px; }
+  .featured-valuerow { padding-top: 5px; }
+}
+@media (max-width: 430px) {
+  /* 列表卡 / 大事卡 / 展开面板：同一对按钮一致放大到 44px 热区 */
+  .deal-actions .pill-claim,
+  .deal-actions .pill-claim-f { height: 44px; padding: 0 15px; font-size: 13.5px; }
+  .deal-actions .pill-read,
+  .news-actions .pill-read,
+  .sheet-btn-row .pill-read { height: 44px; padding: 0 14px; font-size: 13.5px; }
+}
