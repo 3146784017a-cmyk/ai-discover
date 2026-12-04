@@ -129,7 +129,7 @@ const PRODUCT_CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announc
 const PRODUCT_CAPS_GENERIC = new Set(["api", "apis", "app", "ga", "sdk", "ai"]);
 export function productTokensOf(t: string): Set<string> {
   const s = new Set<string>();
-  (t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !PRODUCT_CAP_STOP.has(w)).forEach((w) => s.add(w.toLowerCase()));
+  (t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !PRODUCT_CAP_STOP.has(w)).forEach((w) => { const lw = w.toLowerCase(); if (!PRODUCT_CAPS_GENERIC.has(lw)) s.add(lw); });
   (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => { const lw = w.toLowerCase(); if (!PRODUCT_CAPS_GENERIC.has(lw)) s.add(lw); });
   (t.toLowerCase().match(/\d+\.\d+|k\d+(?:\.\d+)?|m\d+(?:\.\d+)?/g) ?? []).forEach((w) => s.add(w));
   (t.toLowerCase().match(/\b[a-z]{1,4}\d+(?:\.\d+)?[a-z]?\b/g) ?? []).forEach((w) => s.add(w));
@@ -2176,7 +2176,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
        漏判导致过度合并。任一侧为空集时不设门槛（无产品信号，靠其他规则）。 */
     const productTokens = (t: string): Set<string> => {
       const s = new Set<string>();
-      capTokens(t).forEach((w) => s.add(w.toLowerCase()));
+      capTokens(t).forEach((w) => { const lw = w.toLowerCase(); if (!PRODUCT_CAPS_GENERIC.has(lw)) s.add(lw); });
       (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => { const lw = w.toLowerCase(); if (!PRODUCT_CAPS_GENERIC.has(lw)) s.add(lw); });
       versionTokens(t).forEach((w) => s.add(w));
       (t.toLowerCase().match(/\b[a-z]{1,4}\d+(?:\.\d+)?[a-z]?\b/g) ?? []).forEach((w) => s.add(w));
