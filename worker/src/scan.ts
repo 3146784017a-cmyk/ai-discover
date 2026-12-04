@@ -139,8 +139,10 @@ export function productTokensOf(t: string): Set<string> {
 export function productSetsCompatible(pa: Set<string>, pb: Set<string>): boolean {
   if (!pa.size || !pb.size) return true;
   if (pa.size === pb.size) return [...pa].every((x) => pb.has(x));
+  /* 碎片子集须至少 2 个产品词：单 token 集（如 ChatGPT→{chat}）信息量不足，
+     不得凭子集关系与任意含该词的标题兼容（2026-12-04 实测 Dots 新闻误并 Salesforce） */
   const [small, big] = pa.size < pb.size ? [pa, pb] : [pb, pa];
-  return big.size - small.size >= 2 && [...small].every((x) => big.has(x));
+  return small.size >= 2 && big.size - small.size >= 2 && [...small].every((x) => big.has(x));
 }
 export function titlesProductCompatible(aTitle: string, bTitle: string): boolean {
   return productSetsCompatible(productTokensOf(aTitle), productTokensOf(bTitle));
@@ -2188,10 +2190,11 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       const pb = productTokens(b.original_title || b.title);
       if (!pa.size || !pb.size) return true;
       if (pa.size === pb.size) return [...pa].every((x) => pb.has(x));
-      /* 碎片并入综合卡：小集 ⊂ 大集且大集至少多 2 个产品词（综合卡含多产品信号）才放行；
-         只多 1 个（如 GPT-5 vs GPT-5 Pro）仍视为不同产品，防子集误并 */
+      /* 碎片并入综合卡：小集 ⊂ 大集、小集至少 2 个产品词且大集至少多 2 个产品词
+         （综合卡含多产品信号）才放行；只多 1 个（如 GPT-5 vs GPT-5 Pro）仍视为不同产品；
+         单 token 小集（如 {chat}）不得凭子集兼容（Dots/Salesforce 误并实测） */
       const [small, big] = pa.size < pb.size ? [pa, pb] : [pb, pa];
-      return big.size - small.size >= 2 && [...small].every((x) => big.has(x));
+      return small.size >= 2 && big.size - small.size >= 2 && [...small].every((x) => big.has(x));
     };
     const sameEvent = (a: Row, b: Row): boolean => {
       if (!productCompatible(a, b)) return false;
@@ -2252,6 +2255,23 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
           /* 摘要双字词共享 ≥8：不同译法/节选的同一公告仍共享大量实词双字组合，
              不同事件同日条目实测仅共享约 2 个通用组合 */
           if (jaccard(ltA, ltB) >= 0.25 || jaccard(bgA, bgB) >= 0.35 || sharedBg >= 8) {
+            guardedUnion(a, b);
+            continue;
+          }
+        }
+        /* 优惠中文碎片合并：同厂商同落地页 + 标题中文双字词共享 ≥3 且占小集 ≥30%
+           + 价值数字兼容（折扣/金额有交集或任一侧无数字）→ 同一优惠的提取碎片，
+           并入信息更全的卡（如「按训练 Tokens 计费，当前限时 5 折」⊂ 蒸馏/精调综合卡） */
+        if (table === "deals" && productCompatible(a, b)) {
+          const bgA = hanBigrams(a.title || "");
+          const bgB = hanBigrams(b.title || "");
+          const sharedBg = [...bgA].filter((x) => bgB.has(x)).length;
+          const minBg = Math.min(bgA.size, bgB.size);
+          const nums = (r: Row): Set<string> => new Set(`${r.title} ${r.body}`.match(/\d+(?:\.\d+)?\s*折|\d+(?:\.\d+)?\s*元|\d+(?:\.\d+)?%/g) ?? []);
+          const na = nums(a);
+          const nb = nums(b);
+          const valueOk = !na.size || !nb.size || [...na].some((x) => nb.has(x));
+          if (minBg > 0 && sharedBg >= 3 && sharedBg / minBg >= 0.3 && valueOk) {
             guardedUnion(a, b);
             continue;
           }
