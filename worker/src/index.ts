@@ -1104,7 +1104,7 @@ async function radarPayload(env: Env): Promise<unknown> {
 const now = Date.now();
 const [dealRes, newsRes, resetRes, stateRes, favRes] = await Promise.all([
 env.DB.prepare("SELECT * FROM deals ORDER BY discovered_at DESC").all<Record<string, unknown>>(),
-env.DB.prepare("SELECT * FROM news_items ORDER BY event_date DESC, id DESC LIMIT 120").all<Record<string, unknown>>(),
+env.DB.prepare("SELECT * FROM news_items ORDER BY event_date DESC, id DESC").all<Record<string, unknown>>(),
 env.DB.prepare("SELECT * FROM reset_rules ORDER BY id ASC").all<Record<string, unknown>>(),
 env.DB.prepare("SELECT * FROM item_states").all<{ item_type: string; item_id: number; state: string; state_at: number}>(),
 env.DB.prepare("SELECT * FROM favorites").all<{ item_type: string; item_id: number}>(),
@@ -1212,7 +1212,19 @@ read_at: st === "read" || st === "dismissed"? at: null,
 };
 })
 .filter((n) => n.state!== "cleared");
+/* 窗口规则（数据层修复 B）：先过中文闸门再截断——旧逻辑 SQL LIMIT 120 在闸门前截断，
+   被隐藏的英文行与新行把旧可见行/旧种子挤出窗口（计为丢失）。
+   现在：闸门过滤后普通行取最新 300 条，seed/import 策展行豁免截断恒可见。 */
 news.splice(0, news.length, ...news.filter((n) => !needsTranslation(n.title) && !needsTranslation(n.summary)));
+const NEWS_WINDOW = 300;
+if (news.length > NEWS_WINDOW) {
+const curatedNewsIds = new Set(newsRes.results.filter((r) => /^(seed|import):/.test(String(r.dedupe_key ?? ""))).map((r) => r.id as number));
+const curatedNews = news.filter((n) => curatedNewsIds.has(n.id));
+const restNews = news.filter((n) => !curatedNewsIds.has(n.id));
+const keptNews = [...curatedNews, ...restNews.slice(0, Math.max(0, NEWS_WINDOW - curatedNews.length))];
+keptNews.sort((a, b) => String(b.event_date).localeCompare(String(a.event_date)) || b.id - a.id);
+news.splice(0, news.length, ...keptNews);
+}
 
 const claimed = deals.filter((d) => d.state === "claimed");
 const visibleDealIds = new Set(deals.map((d) => d.id));

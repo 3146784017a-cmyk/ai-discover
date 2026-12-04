@@ -430,12 +430,42 @@ function extractTranslatedText(raw: unknown): string | null {
   return null;
 }
 
+let lastAiError = "";
 async function runSync(ai: AiBindingLike, text: string, timeoutMs: number = SYNC_TIMEOUT_MS): Promise<string | null> {
-  /* 单次尝试省子请求；en/zh 语言代码已被线上验证可用 */
+  /* 单次尝试省子请求；en/zh 语言代码已被线上验证可用。
+     错误不再吞掉：记录到 lastAiError 供 debug 诊断（配额/容量/模型问题可区分） */
   try {
     const raw = await withTimeout(ai.run(MODEL, { text, source_lang: "en", target_lang: "zh" }), timeoutMs);
-    return extractTranslatedText(raw);
-  } catch {
+    const out = extractTranslatedText(raw);
+    if (!out) lastAiError = `empty-output:${JSON.stringify(raw)?.slice(0, 80) ?? "null"}`;
+    return out;
+  } catch (e) {
+    lastAiError = e instanceof Error ? e.message.slice(0, 120) : String(e).slice(0, 120);
+    return null;
+  }
+}
+
+/* Workers AI LLM 翻译兜底：M2M100 无输出（配额/容量）时换通用多语言模型直译，
+   与 M2M100 同属 Workers AI 配额池，配额耗尽时同样失败——靠下方 Google 通道独立兜底 */
+const LLM_MODEL = "@cf/qwen/qwen3.8-27b";
+async function runLlmTranslate(ai: AiBindingLike, text: string): Promise<string | null> {
+  try {
+    const raw = await withTimeout(
+      ai.run(LLM_MODEL, {
+        messages: [
+          { role: "system", content: "You are a translation engine. Translate the user text from English to Simplified Chinese. Output ONLY the translation, no explanations, no quotes. Keep product names, numbers, URLs and placeholders like ZXQ0QXZ unchanged." },
+          { role: "user", content: text },
+        ],
+        max_tokens: 1024,
+        temperature: 0.2,
+      }),
+      20_000,
+    );
+    const out = extractTranslatedText(raw);
+    if (!out) lastAiError = `llm-empty:${JSON.stringify(raw)?.slice(0, 80) ?? "null"}`;
+    return out;
+  } catch (e) {
+    lastAiError = `llm:${e instanceof Error ? e.message.slice(0, 100) : String(e).slice(0, 100)}`;
     return null;
   }
 }
@@ -477,6 +507,47 @@ async function runMyMemory(text: string): Promise<string | null> {
   return parts.join("");
 }
 
+/* Google Translate 免费端点（gtx）：独立于 Workers AI 配额，出口 IP 限流时返回 Sorry 页，
+   识别后按失败处理。长文本按句分段（单段 ≤1200 字符）逐段译后拼接。 */
+async function runGoogleGtx(text: string): Promise<string | null> {
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length > 1200) {
+    const cut = Math.max(rest.lastIndexOf(". ", 1200), rest.lastIndexOf("。", 1200), rest.lastIndexOf(", ", 1200));
+    const at = cut > 200 ? cut + 1 : 1200;
+    chunks.push(rest.slice(0, at));
+    rest = rest.slice(at);
+  }
+  chunks.push(rest);
+  const parts: string[] = [];
+  for (const chunk of chunks) {
+    try {
+      const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
+      const resp = await withTimeout(fetch(url, { headers: { "user-agent": "Mozilla/5.0" } }), 12_000);
+      if (!resp.ok) {
+        lastFallbackError = `gtx-http-${resp.status}`;
+        return null;
+      }
+      const data = (await resp.json().catch(() => null)) as unknown;
+      const segs = Array.isArray(data) && Array.isArray(data[0]) ? (data[0] as unknown[]) : null;
+      if (!segs) {
+        lastFallbackError = "gtx-blocked";
+        return null;
+      }
+      const joined = segs.map((s) => (Array.isArray(s) && typeof s[0] === "string" ? s[0] : "")).join("");
+      if (!joined) {
+        lastFallbackError = "gtx-empty";
+        return null;
+      }
+      parts.push(joined);
+    } catch (e) {
+      lastFallbackError = `gtx-throw:${e instanceof Error ? e.message.slice(0, 40) : "err"}`;
+      return null;
+    }
+  }
+  return parts.join("");
+}
+
 const LIBRE_INSTANCES = [
   "https://translate.argosopentech.com/translate",
   "https://libretranslate.de/translate",
@@ -509,8 +580,15 @@ async function runLibre(text: string): Promise<string | null> {
 
 /* 兜底通道熔断（单次 translateTexts 调用内）：Libre 实例 523/超时后本轮不再重试，
    兜底总失败 ≥3 次整轮停用——防子请求预算被兜底链烧穿导致整组扫描中断 */
-const fallbackState = { fails: 0, libreDead: false, mmDead: false };
+const fallbackState = { fails: 0, libreDead: false, mmDead: false, gtxDead: false };
 async function runFallback(text: string): Promise<string | null> {
+  if (fallbackState.fails >= 3) return null;
+  if (!fallbackState.gtxDead) {
+    const gtx = await runGoogleGtx(text);
+    if (gtx) return gtx;
+    fallbackState.fails++;
+    fallbackState.gtxDead = true;
+  }
   if (fallbackState.fails >= 3) return null;
   if (!fallbackState.mmDead) {
     const mm = await runMyMemory(text);
@@ -584,9 +662,10 @@ async function translateOne(
   item: BatchItem,
   debug: { source: string; raw: string; reason: string }[],
 ): Promise<string | null> {
-  /* 子请求预算优先：保护版同步一次 → 无输出走兜底通道；校验不过才走无保护版 */
+  /* 子请求预算优先：保护版同步一次 → M2M100 无输出时换 LLM 直译 → 外部兜底通道；校验不过才走无保护版 */
   let protectedOut = await runSync(ai, item.protectedText);
   const syncWorked = protectedOut != null;
+  if (!protectedOut) protectedOut = await runLlmTranslate(ai, item.protectedText);
   if (!protectedOut) protectedOut = await runFallback(item.protectedText);
   let lastReason = "";
   if (protectedOut) {
@@ -596,7 +675,7 @@ async function translateOne(
     lastReason = reason;
     if (debug.length < 3) debug.push({ source: item.source.slice(0, 80), raw: protectedOut.slice(0, 120), reason });
   } else if (debug.length < 3) {
-    debug.push({ source: item.source.slice(0, 80), raw: "", reason: `sync-no-output+fb:${lastFallbackError || "none"}` });
+    debug.push({ source: item.source.slice(0, 80), raw: "", reason: `sync-no-output[ai:${lastAiError || "none"}]+fb:${lastFallbackError || "none"}` });
   }
   /* 同步通道可用时无保护版也走同步；同步已无输出时直接走兜底，不再白烧子请求 */
   let plainOut = syncWorked ? await runSync(ai, item.source) : null;
@@ -658,6 +737,7 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
   fallbackState.fails = 0;
   fallbackState.libreDead = false;
   fallbackState.mmDead = false;
+  fallbackState.gtxDead = false;
 
   const ai = env.AI;
   let method = "workers-ai-m2m100-batch";
@@ -682,7 +762,8 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
     try {
       const got = await runBatchChunk(ai, chunk);
       for (const [k, v] of got) batchResults.set(k, v);
-    } catch {
+    } catch (e) {
+      lastAiError = `batch:${e instanceof Error ? e.message.slice(0, 100) : String(e).slice(0, 100)}`;
       method = "workers-ai-m2m100-batch+sync-fallback";
     }
   }

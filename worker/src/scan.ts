@@ -55,6 +55,9 @@ export type ScanSession = {
   id: string;
   expected: string[];
   done: string[];
+  /** 厂商粒度完成标记 `${groupKey}:${vendorId}`（数据层修复 D：persist 后立即落标记，
+      invocation 被杀时已完成厂商不重跑） */
+  vendor_done?: string[];
   started_at: number;
   finished: boolean;
   cancelled: boolean;
@@ -1368,6 +1371,8 @@ interface DisplayJob {
   prevDisplay: string | null;
   /** 已有行的原文（无已有行时 null） */
   prevOriginal: string | null;
+  /** 字段类别：title 不可置空（回退旧标题或原文），body 可置空待译 */
+  kind?: "title" | "body";
 }
 
 /**
@@ -1391,10 +1396,20 @@ async function resolveDisplayFields(
   const displays: string[] = new Array(jobs.length).fill("");
   const pending: boolean[] = new Array(jobs.length).fill(false);
   const queueIdx: number[] = [];
+  /* 失败回退铁律（数据层修复 A）：已有行（prevDisplay 非 null）翻译失败时回退旧展示，
+     旧展示为空串就回退空串（保持可见、摘要留空待译），绝不回退英文原文——
+     旧逻辑 `prevDisplay &&` 对空串为假，空摘要行回填英文后被中文闸门整卡隐藏。
+     全新行（prevDisplay=null）无旧展示可回退，才暂用原文并由闸门暂缓上架。 */
+  const fallbackDisplay = (j: DisplayJob): string => {
+    if (j.prevDisplay === null) return j.original;
+    if (!needsTranslation(j.prevDisplay)) return j.prevDisplay;
+    /* 旧展示本身英文主导：body 置空待译（原文在 original_* 中保留），title 保留旧标题防空标题 */
+    return j.kind === "title" ? j.prevDisplay : "";
+  };
   jobs.forEach((j, i) => {
     /* 空提取不得冲掉已有展示：重抓摘要为空时保留旧中文展示（防闸门隐藏/垃圾清理 churn） */
-    if (!j.original.trim() && j.prevDisplay && j.prevDisplay.trim()) {
-      displays[i] = j.prevDisplay;
+    if (!j.original.trim() && j.prevDisplay !== null) {
+      displays[i] = fallbackDisplay(j);
       return;
     }
     if (!needsTranslation(j.original)) {
@@ -1419,8 +1434,7 @@ async function resolveDisplayFields(
     for (const i of overflow) {
       pending[i] = true;
       failed++;
-      const j = jobs[i];
-      displays[i] = j.prevDisplay && !needsTranslation(j.prevDisplay) ? j.prevDisplay : j.original;
+      displays[i] = fallbackDisplay(jobs[i]);
     }
   }
   if (queueIdx.length) {
@@ -1439,8 +1453,7 @@ async function resolveDisplayFields(
       } else {
         failed++;
         pending[jobIdx] = true;
-        displays[jobIdx] =
-          j.prevDisplay && !needsTranslation(j.prevDisplay) ? j.prevDisplay : j.original;
+        displays[jobIdx] = fallbackDisplay(j);
       }
     });
   }
@@ -1560,6 +1573,13 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
   }
 
   const stmts: D1PreparedStatement[] = [];
+  /* 合并别名（数据层修复 C）：碎片卡被合并后其键指向存活综合卡，
+     persist 先按别名认回，避免每轮扫描重插碎片卡再合并的 churn */
+  const mergeAliases = JSON.parse((await getMeta(env, "merge_aliases")) ?? "{}") as Record<string, number>;
+  const dealById = new Map<number, ExistingDeal>();
+  for (const r of dealByKey.values()) dealById.set(r.id, r);
+  const newsById = new Map<number, ExistingNews>();
+  for (const r of newsByKey.values()) newsById.set(r.id, r);
   /* 候选先以原文形态完成查重/变更判定，再批量翻译展示字段（原文列与展示列同批写入） */
   interface DealEntry { d: DealCand; prev?: ExistingDeal; key: string; nextKey: string; changed: boolean; oTitle: string; oDesc: string; oElig: string; curated: boolean }
   const dealEntries: DealEntry[] = deals.map((d) => {
@@ -1572,7 +1592,8 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     let prev =
       dealByKey.get(key) ??
       dealByVendorTitle.get(`${d.vendorId}|${nt}`) ??
-      (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined);
+      (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined) ??
+      dealById.get(mergeAliases[`deal:${key}`] ?? mergeAliases[`vt:deal:${d.vendorId}|${nt}`] ?? -1);
     if (!prev) {
       const nsu = normSourceUrl(d.sourceUrl);
       let sameSource = nsu ? dealByVendorSource.get(`${d.vendorId}|${nsu}`) ?? [] : [];
@@ -1602,6 +1623,10 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     if (prev && oDesc.length < 25 && (prev.original_description || prev.description || "").length >= 25) {
       oDesc = prev.original_description || prev.description;
     }
+    /* 碎片认回守卫：别名/同源认回综合卡时，碎片的短标题/短正文不得降级综合卡存量 */
+    if (prev && prev.dedupe_key !== key && oDesc.length < (prev.original_description || prev.description || "").length) {
+      oDesc = prev.original_description || prev.description;
+    }
     if (prev && oElig.length < 10 && (prev.original_eligibility || prev.eligibility || "").length >= 10) {
       oElig = prev.original_eligibility || prev.eligibility;
     }
@@ -1624,12 +1649,12 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     dealEntries.flatMap((e) =>
       e.curated
         ? [
-            { original: e.prev!.title, prevDisplay: e.prev!.title, prevOriginal: e.prev!.title },
+            { original: e.prev!.title, prevDisplay: e.prev!.title, prevOriginal: e.prev!.title, kind: "title" as const },
             { original: e.prev!.description, prevDisplay: e.prev!.description, prevOriginal: e.prev!.description },
             { original: e.prev!.eligibility, prevDisplay: e.prev!.eligibility, prevOriginal: e.prev!.eligibility },
           ]
         : [
-            { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
+            { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null, kind: "title" as const },
             { original: e.oDesc, prevDisplay: e.prev?.description ?? null, prevOriginal: e.prev ? e.prev.original_description || e.prev.description : null },
             { original: e.oElig, prevDisplay: e.prev?.eligibility ?? null, prevOriginal: e.prev ? e.prev.original_eligibility || e.prev.eligibility : null },
           ],
@@ -1716,7 +1741,8 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     let prev =
       newsByKey.get(key) ??
       newsByVendorTitle.get(`${n.vendorId}|${nt}`) ??
-      (host ? newsByTitleHost.get(`${nt}|${host}`) : undefined);
+      (host ? newsByTitleHost.get(`${nt}|${host}`) : undefined) ??
+      newsById.get(mergeAliases[`news:${key}`] ?? mergeAliases[`vt:news:${n.vendorId}|${nt}`] ?? -1);
     if (!prev) {
       /* 同来源兜底：同厂商同来源 URL/slug + 标题特征词重合 → 认回已有行（种子行优先） */
       const nsu = normSourceUrl(n.sourceUrl);
@@ -1758,11 +1784,11 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     newsEntries.flatMap((e) =>
       e.curated
         ? [
-            { original: e.prev!.title, prevDisplay: e.prev!.title, prevOriginal: e.prev!.title },
+            { original: e.prev!.title, prevDisplay: e.prev!.title, prevOriginal: e.prev!.title, kind: "title" as const },
             { original: e.prev!.summary, prevDisplay: e.prev!.summary, prevOriginal: e.prev!.summary },
           ]
         : [
-            { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null },
+            { original: e.oTitle, prevDisplay: e.prev?.title ?? null, prevOriginal: e.prev ? e.prev.original_title || e.prev.title : null, kind: "title" as const },
             { original: e.oSummary, prevDisplay: e.prev?.summary ?? null, prevOriginal: e.prev ? e.prev.original_summary || e.prev.summary : null },
           ],
     ),
@@ -1927,9 +1953,15 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         );
       }
       const deadSeedKeys: string[] = [];
+      const aliasEntries: Record<string, number> = {};
       for (const r of cluster) {
         if (r.id === best.id) continue;
         deletedIds.add(r.id);
+        /* 合并别名（数据层修复 C）：碎片卡被并入综合卡后，其 dedupe_key 与厂商+标题键
+           指向存活行，persist 下轮按别名认回综合卡，断「重插碎片→再合并」churn 循环 */
+        if (r.dedupe_key) aliasEntries[`${type}:${r.dedupe_key}`] = best.id;
+        const ant = normTitle(stripTitleSuffix(titleCore(r.original_title || r.title)));
+        if (ant) aliasEntries[`vt:${type}:${r.vendor_id ?? ""}|${ant}`] = best.id;
         out.push(
           env.DB.prepare(
             "INSERT OR IGNORE INTO item_states (item_type, item_id, state, state_at) SELECT item_type, ?, state, state_at FROM item_states WHERE item_type=? AND item_id=?",
@@ -1949,6 +1981,19 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         const prev = new Set<string>(JSON.parse((await getMeta(env, "seed_tombstones")) ?? "[]") as string[]);
         for (const k of deadSeedKeys) prev.add(k);
         await setMeta(env, "seed_tombstones", JSON.stringify([...prev]));
+      }
+      if (Object.keys(aliasEntries).length) {
+        const prevAliases = JSON.parse((await getMeta(env, "merge_aliases")) ?? "{}") as Record<string, number>;
+        Object.assign(prevAliases, aliasEntries);
+        /* 别名表封顶：超过 3000 条时丢弃指向已删行的旧别名（存活行 id 集合外） */
+        const keys = Object.keys(prevAliases);
+        if (keys.length > 3000) {
+          const alive = new Set(rows.map((r) => r.id));
+          for (const k of keys) {
+            if ((k.startsWith(`${type}:`) || k.startsWith(`vt:${type}:`)) && !alive.has(prevAliases[k])) delete prevAliases[k];
+          }
+        }
+        await setMeta(env, "merge_aliases", JSON.stringify(prevAliases));
       }
     };
     const groups = new Map<string, Row[]>();
@@ -2033,6 +2078,17 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       const ry = find(y);
       if (rx !== ry) parent.set(rx, ry);
     };
+    /* 全对校验（防链式过度合并）：token 合并前要求两簇任意跨对产品兼容，
+       A~B、B~C 不得把产品不兼容的 A、C 链进同一簇 */
+    const guardedUnion = (a: Row, b: Row): void => {
+      const ra = find(a.id);
+      const rb = find(b.id);
+      if (ra === rb) return;
+      const membersA = survivors.filter((r) => find(r.id) === ra);
+      const membersB = survivors.filter((r) => find(r.id) === rb);
+      for (const x of membersA) for (const y of membersB) if (!productCompatible(x, y)) return;
+      parent.set(ra, rb);
+    };
     /* 同事件聚类（终验 #14：Anthropic IPO 定价/路演/关闭三稿同属一事件）：
        同厂商 + 共享 ≥2 个厂商内低频特征词（含 ≥1 个长词）+ 标题词集 Jaccard ≥0.18，
        且版本号词集不冲突、专名大写词集互不冲突（防 Opus/Haiku、K2.5/K3 误并），21 天窗口 */
@@ -2048,7 +2104,28 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     const CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class"]);
     const capTokens = (t: string): Set<string> =>
       new Set((t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !CAP_STOP.has(w)));
+    /* 产品名精确门槛（数据层修复 C）：产品词集 = 大写专名 + 全大写缩略 + 型号词（hy4/k3.1/3d 等）。
+       两标题产品词集必须全等才允许 token 合并——Tencent Hy Image / Hy ASR / Hy 3D 与 Hy4
+       是不同产品，旧逻辑仅靠 capConflict 双向冲突判定，子集关系（如 {Tencent,Image}⊃{Tencent}）
+       漏判导致过度合并。任一侧为空集时不设门槛（无产品信号，靠其他规则）。 */
+    const productTokens = (t: string): Set<string> => {
+      const s = new Set<string>();
+      capTokens(t).forEach((w) => s.add(w.toLowerCase()));
+      (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => s.add(w.toLowerCase()));
+      versionTokens(t).forEach((w) => s.add(w));
+      (t.toLowerCase().match(/\b[a-z]{1,4}\d+(?:\.\d+)?[a-z]?\b/g) ?? []).forEach((w) => s.add(w));
+      (t.toLowerCase().match(/\b\d+[a-z]\b/g) ?? []).forEach((w) => s.add(w));
+      return s;
+    };
+    const productCompatible = (a: Row, b: Row): boolean => {
+      const pa = productTokens(a.original_title || a.title);
+      const pb = productTokens(b.original_title || b.title);
+      if (!pa.size || !pb.size) return true;
+      if (pa.size !== pb.size) return false;
+      return [...pa].every((x) => pb.has(x));
+    };
     const sameEvent = (a: Row, b: Row): boolean => {
+      if (!productCompatible(a, b)) return false;
       const ta = latinTokens(a.original_title || a.title);
       const tb = latinTokens(b.original_title || b.title);
       if (jaccard(ta, tb) < 0.18) return false;
@@ -2093,13 +2170,14 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         const dateDiff = Math.abs(dateOf(a) - dateOf(b));
         if (dateDiff > 21 * 24 * 3600 * 1000) continue;
         if (dateDiff > windowMs) {
-          if (sameEvent(a, b)) union(a.id, b.id);
+          if (sameEvent(a, b)) guardedUnion(a, b);
           continue;
         }
         if (sameEvent(a, b)) {
-          union(a.id, b.id);
+          guardedUnion(a, b);
           continue;
         }
+        if (!productCompatible(a, b)) continue;
         const ta = latinTokens(a.original_title || a.title);
         const tb = latinTokens(b.original_title || b.title);
         const shared = [...ta].filter((w) => tb.has(w));
@@ -2130,7 +2208,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         }
         const ra = find(a.id);
         const rb = find(b.id);
-        if (ra !== rb) parent.set(ra, rb);
+        if (ra !== rb) guardedUnion(a, b);
       }
     }
     const xClusters = new Map<number, Row[]>();
@@ -2224,6 +2302,7 @@ export async function readSession(env: Env): Promise<ScanSession | null> {
       id: s.id,
       expected: s.expected.filter((x): x is string => typeof x === "string"),
       done: Array.isArray(s.done) ? s.done.filter((x): x is string => typeof x === "string") : [],
+      vendor_done: Array.isArray(s.vendor_done) ? s.vendor_done.filter((x): x is string => typeof x === "string") : [],
       started_at: typeof s.started_at === "number" ? s.started_at : 0,
       finished: s.finished === true,
       cancelled: s.cancelled === true,
@@ -2334,14 +2413,15 @@ export async function processScanGroup(
   const errors: string[] = [];
   if (group.scope === "deals") {
     const vendors = VENDORS.filter((v) => group.vendors.includes(v.id) && v.sources.length > 0);
-    /* 组内串行 + 组时限：并行会让子请求与翻译耗时在同一 invocation 叠加爆掉；
-       超时限的厂商记错误跳过（下轮扫描补），保证组必完成、链必推进、收尾必触发 */
-    const groupDeadline = Date.now() + 55_000;
-    for (const vendor of vendors) {
-      if (Date.now() > groupDeadline) {
-        errors.push(`${vendor.id}: group-deadline-skip`);
-        continue;
-      }
+    /* 单厂商一个 invocation（数据层修复 D）：旧逻辑整组串行跑完才写 done，
+       单厂商 scan+persist 在 invocation 内因子请求/CPU 超限被杀时 done 与 errors 都来不及落库，
+       认领锁过期后整组重跑、同一厂商再被杀，循环至 stale 标 partial。
+       现在：每 invocation 只跑一家厂商，persist 后立即落 vendor_done 并续期
+       （scan_started_at 按组进展刷新、认领锁心跳），再链式推进下一家；
+       invocation 被杀只损失当前一家，重入时跳过已落标记的厂商。 */
+    const vendorDone = new Set(session.vendor_done ?? []);
+    const vendor = vendors.find((v) => !vendorDone.has(`${groupKey}:${v.id}`));
+    if (vendor) {
       try {
         const result = await withTimeout(scanVendor(vendor), VENDOR_TIMEOUT_MS, vendor.id);
         await withTimeout(persistResults(env, [result]), 30_000, `${vendor.id}-persist`);
@@ -2349,14 +2429,30 @@ export async function processScanGroup(
       } catch (e) {
         errors.push(`${vendor.id}: ${e instanceof Error ? e.message : String(e)}`);
       }
+      if (errors.length) {
+        await env.DB.prepare(
+          "UPDATE scan_runs SET error=COALESCE(error,'') || ? WHERE id=?",
+        )
+          .bind(` | [${groupKey}] ${errors.join(" | ")}`, runId)
+          .run();
+      }
+      /* 厂商落标记 + 进展续期（stale 窗口按组进展刷新，不再整组重启） */
+      const freshV = await readSession(env);
+      if (!freshV || freshV.id !== session.id || freshV.cancelled) return;
+      const vd = [...new Set([...(freshV.vendor_done ?? []), `${groupKey}:${vendor.id}`])];
+      await writeSession(env, { ...freshV, vendor_done: vd, started_at: Date.now() });
+      await setMeta(env, "scan_started_at", String(Date.now()));
+      /* 释放认领锁让链式下一 invocation 能立即认领同组下一家厂商 */
+      await env.DB.prepare("UPDATE scan_runs SET step_claimed_at=NULL, current_group=NULL WHERE id=? AND status='running'")
+        .bind(runId)
+        .run();
+      const remainingVendors = vendors.filter((v) => !vd.includes(`${groupKey}:${v.id}`));
+      if (remainingVendors.length) {
+        await chainNext(env, origin, runId, groupKey);
+        return;
+      }
+      /* 本组厂商全部落标记 → 落入下方组完成收尾 */
     }
-  }
-  if (errors.length) {
-    await env.DB.prepare(
-      "UPDATE scan_runs SET error=COALESCE(error,'') || ? WHERE id=?",
-    )
-      .bind(` | [${groupKey}] ${errors.join(" | ")}`, runId)
-      .run();
   }
 
   // 组完成：写入 session（重读防并发覆盖）
@@ -2780,7 +2876,7 @@ export async function repairStoredData(
       ...preparedDeals.flatMap((pd) => {
         const st = dealState.get(pd.r.id)!;
         return [
-          { original: pd.oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
+          { original: pd.oTitle, prevDisplay: st.title, prevOriginal: st.oTitle, kind: "title" as const },
           { original: pd.oDesc, prevDisplay: st.description, prevOriginal: st.oDesc },
           { original: pd.oElig, prevDisplay: st.eligibility, prevOriginal: st.oElig },
         ];
@@ -2788,7 +2884,7 @@ export async function repairStoredData(
       ...preparedNews.flatMap((pn) => {
         const st = newsState.get(pn.r.id)!;
         return [
-          { original: pn.oTitle, prevDisplay: st.title, prevOriginal: st.oTitle },
+          { original: pn.oTitle, prevDisplay: st.title, prevOriginal: st.oTitle, kind: "title" as const },
           { original: pn.oSummary, prevDisplay: st.summary, prevOriginal: st.oSummary },
         ];
       }),
@@ -2890,6 +2986,9 @@ export async function repairStoredData(
   for (const k of [...tPending]) if (!validKeys.has(k)) tPending.delete(k);
   for (const k of Object.keys(tAttempts)) if (!validKeys.has(k)) delete tAttempts[k];
   for (const k of [...tDone]) if (!validKeys.has(k)) tDone.delete(k);
+  /* 尝试耗尽不得永久放弃：耗尽键每轮仍给少量重试位（后端恢复后自动回填），
+     且在 remaining 中继续计数（见 fieldLeft），不许假报清零 */
+  const exhausted = tjobs.filter((j) => (tAttempts[j.key] ?? 0) >= 6);
   const runnable = tjobs.filter((j) => (tAttempts[j.key] ?? 0) < 6);
   /* 新闻与福利翻译任务交错排队，避免福利任务占满批次饿死新闻（回填期新闻长时间不可见） */
   const newsJobs = runnable.filter((j) => j.type === "news");
@@ -2899,7 +2998,7 @@ export async function repairStoredData(
     if (newsJobs[i]) interleaved.push(newsJobs[i]);
     if (dealJobs[i]) interleaved.push(dealJobs[i]);
   }
-  const capped = interleaved.slice(0, 24);
+  const capped = [...interleaved.slice(0, 20), ...exhausted.slice(0, 4)];
   if (capped.length) {
     const out = await translateTexts(env, capped.map((j) => j.original));
     collectDebug(out.debug, out.method);
@@ -2927,6 +3026,20 @@ export async function repairStoredData(
       } else {
         translationFailed++;
         tAttempts[j.key] = (tAttempts[j.key] ?? 0) + 1;
+        tPending.add(j.key);
+        /* 恢复可见（数据层修复 A）：正文字段展示已英文主导（旧回填污染）且本轮译失败时，
+           展示置空待译——原文保存在 original_*，卡片恢复可见，译通后自动回填。
+           标题不置空（防空标题卡）。 */
+        if (j.field !== "title") {
+          if (j.type === "deal") {
+            const st = dealState.get(j.id)!;
+            if (j.field === "description" && needsTranslation(st.description)) { st.description = ""; touchedDeals.add(j.id); }
+            if (j.field === "eligibility" && needsTranslation(st.eligibility)) { st.eligibility = ""; touchedDeals.add(j.id); }
+          } else {
+            const st = newsState.get(j.id)!;
+            if (needsTranslation(st.summary)) { st.summary = ""; touchedNews.add(j.id); }
+          }
+        }
       }
     });
     const stmts: D1PreparedStatement[] = [];
@@ -3019,7 +3132,7 @@ export async function repairStoredData(
      策展行展示冻结不计入） */
   let translationRemaining = 0;
   const fieldLeft = (display: string, key: string): boolean =>
-    (needsTranslation(display) || tPending.has(key)) && (tAttempts[key] ?? 0) < 6 && !tDone.has(key);
+    (needsTranslation(display) || tPending.has(key)) && !tDone.has(key);
   const { results: freshDeals } = await env.DB.prepare(
     "SELECT id, title, description, eligibility, dedupe_key, original_title, original_description, original_eligibility FROM deals",
   ).all<{ id: number; title: string; description: string; eligibility: string; dedupe_key: string; original_title: string; original_description: string; original_eligibility: string }>();
