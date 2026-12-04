@@ -522,20 +522,23 @@ async function runGoogleGtx(text: string): Promise<string | null> {
   const parts: string[] = [];
   for (const chunk of chunks) {
     let chunkOut: string | null = null;
-    /* 双端点：clients5（dict-chrome-ex，限流较宽）优先，gtx 兜底 */
-    const endpoints = [
-      `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&q=${encodeURIComponent(chunk)}`,
-      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`,
+    /* 三端点：clients5（dict-chrome-ex）→ client=at（移动端端点，限流较宽）→ gtx 兜底；
+       各端点错误分别记录（c5/at/gtx），便于区分出口 IP 限流与解析失败 */
+    const endpoints: { tag: string; url: string; ua: string }[] = [
+      { tag: "c5", url: `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&q=${encodeURIComponent(chunk)}`, ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36" },
+      { tag: "at", url: `https://translate.google.com/translate_a/single?client=at&dt=t&sl=en&tl=zh-CN&q=${encodeURIComponent(chunk)}`, ua: "GoogleTranslate/6.29.59279 (iPhone; iOS 15.4; en; iPhone14,2)" },
+      { tag: "gtx", url: `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`, ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36" },
     ];
-    for (const url of endpoints) {
+    const errs: string[] = [];
+    for (const ep of endpoints) {
       try {
-        const resp = await withTimeout(fetch(url, { headers: { "user-agent": "Mozilla/5.0" } }), 12_000);
+        const resp = await withTimeout(fetch(ep.url, { headers: { "user-agent": ep.ua, "accept-language": "zh-CN,zh;q=0.9,en;q=0.8" } }), 12_000);
         if (!resp.ok) {
-          lastFallbackError = `gtx-http-${resp.status}`;
+          errs.push(`${ep.tag}-http-${resp.status}`);
           continue;
         }
         const data = (await resp.json().catch(() => null)) as unknown;
-        /* clients5 返回 ["译文"] 或 [[["译文","原文",...]]]；gtx 返回 [[["译文","原文",...]],...] */
+        /* clients5 返回 ["译文"] 或 [[["译文","原文",...]]]；at/gtx 返回 [[["译文","原文",...]],...] */
         let joined = "";
         if (Array.isArray(data) && typeof data[0] === "string") joined = data[0];
         else if (Array.isArray(data) && Array.isArray(data[0])) {
@@ -545,11 +548,12 @@ async function runGoogleGtx(text: string): Promise<string | null> {
           chunkOut = joined;
           break;
         }
-        lastFallbackError = "gtx-blocked";
+        errs.push(`${ep.tag}-blocked`);
       } catch (e) {
-        lastFallbackError = `gtx-throw:${e instanceof Error ? e.message.slice(0, 40) : "err"}`;
+        errs.push(`${ep.tag}-throw:${e instanceof Error ? e.message.slice(0, 30) : "err"}`);
       }
     }
+    if (!chunkOut) lastFallbackError = errs.join("|");
     if (!chunkOut) return null;
     parts.push(chunkOut);
   }
