@@ -112,14 +112,36 @@ interface VendorResult {
 /* ---------------- 基础工具 ---------------- */
 
 /** 标题规范化：NFKC 折叠全角/兼容字符、剥日期前缀、去空白/标点/符号——去重比较的唯一口径 */
-export function normTitle(title: string): string {
-  return titleCore(String(title ?? "").normalize("NFKC"))
+export function normTitle(title: string): string {  return titleCore(String(title ?? "").normalize("NFKC"))
     .toLowerCase()
     .replace(/[\s\p{P}\p{S}]/gu, "");
 }
 
 export function dedupeKey(vendorId: string, title: string): string {
   return `${vendorId}:${normTitle(title)}`;
+}
+
+/* 产品词集（模块级，与合并内 productTokens 同口径）：别名认回与同源兜底的产品门槛。
+   旧过度合并写入的别名（如 Hy Image → Hy4 存活卡）必须被产品门槛拦截，
+   否则别名机制会把不同产品永久吸进同一张卡。 */
+const PRODUCT_CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class"]);
+export function productTokensOf(t: string): Set<string> {
+  const s = new Set<string>();
+  (t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !PRODUCT_CAP_STOP.has(w)).forEach((w) => s.add(w.toLowerCase()));
+  (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => s.add(w.toLowerCase()));
+  (t.toLowerCase().match(/\d+\.\d+|k\d+(?:\.\d+)?|m\d+(?:\.\d+)?/g) ?? []).forEach((w) => s.add(w));
+  (t.toLowerCase().match(/\b[a-z]{1,4}\d+(?:\.\d+)?[a-z]?\b/g) ?? []).forEach((w) => s.add(w));
+  (t.toLowerCase().match(/\b\d+[a-z]\b/g) ?? []).forEach((w) => s.add(w));
+  return s;
+}
+export function productSetsCompatible(pa: Set<string>, pb: Set<string>): boolean {
+  if (!pa.size || !pb.size) return true;
+  if (pa.size === pb.size) return [...pa].every((x) => pb.has(x));
+  const [small, big] = pa.size < pb.size ? [pa, pb] : [pb, pa];
+  return big.size - small.size >= 2 && [...small].every((x) => big.has(x));
+}
+export function titlesProductCompatible(aTitle: string, bTitle: string): boolean {
+  return productSetsCompatible(productTokensOf(aTitle), productTokensOf(bTitle));
 }
 
 /** 翻译字段键哈希（与 repair 内 hashOf 同算法，translation_pending/done 共用） */
@@ -841,8 +863,10 @@ function polishZhText(s: string): string {
     .replace(/计算机学分/g, "Computer 额度")
     .replace(/承包商充分行使/g, "承销商充分行使")
     .replace(/承包商购买/g, "承销商购买")
-    /* 英文词 New 残留（news 525「GLM-5.4 New」）：中文语境下译为「全新发布」 */
+    /* 英文词 New 残留（news 525「GLM-5.4 New」）：中文语境下译为「全新发布」；
+       纯专名标题（MiniMax M3.1 Flash NEW）同样处理：尾部 NEW/New → 全新发布 */
     .replace(/(?<=[\u4e00-\u9fff0-9.])\s+New\s*$/g, " 全新发布")
+    .replace(/\s+NEW\s*$/g, " 全新发布")
     .replace(/\bNew\s+(?=[\u4e00-\u9fff])/g, "全新")
     .replace(/(?<=[\u4e00-\u9fff])\s+New\b/g, " 全新")
     .replace(/([A-Za-z]),([A-Z])/g, "$1, $2");
@@ -1576,6 +1600,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
   /* 合并别名（数据层修复 C）：碎片卡被合并后其键指向存活综合卡，
      persist 先按别名认回，避免每轮扫描重插碎片卡再合并的 churn */
   const mergeAliases = JSON.parse((await getMeta(env, "merge_aliases")) ?? "{}") as Record<string, number>;
+  let aliasDirty = false;
   const dealById = new Map<number, ExistingDeal>();
   for (const r of dealByKey.values()) dealById.set(r.id, r);
   const newsById = new Map<number, ExistingNews>();
@@ -1592,8 +1617,17 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     let prev =
       dealByKey.get(key) ??
       dealByVendorTitle.get(`${d.vendorId}|${nt}`) ??
-      (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined) ??
-      dealById.get(mergeAliases[`deal:${key}`] ?? mergeAliases[`vt:deal:${d.vendorId}|${nt}`] ?? -1);
+      (host ? dealByTitleHost.get(`${nt}|${host}`) : undefined);
+    if (!prev) {
+      /* 别名认回须过产品门槛：旧过度合并的别名（Hy Image→Hy4）不得把不同产品吸回同一卡；
+         被门槛拦截的别名当场删除，候选走同源兜底/新建 */
+      const aliasKeys = [`deal:${key}`, `vt:deal:${d.vendorId}|${nt}`];
+      const aliasPrev = dealById.get(mergeAliases[aliasKeys[0]] ?? mergeAliases[aliasKeys[1]] ?? -1);
+      if (aliasPrev) {
+        if (titlesProductCompatible(oTitle, aliasPrev.original_title || aliasPrev.title)) prev = aliasPrev;
+        else for (const k of aliasKeys) if (mergeAliases[k] === aliasPrev.id) { delete mergeAliases[k]; aliasDirty = true; }
+      }
+    }
     if (!prev) {
       const nsu = normSourceUrl(d.sourceUrl);
       let sameSource = nsu ? dealByVendorSource.get(`${d.vendorId}|${nsu}`) ?? [] : [];
@@ -1609,6 +1643,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
         let best: ExistingDeal | undefined;
         let bestScore = 0;
         for (const r of sameSource) {
+          if (!titlesProductCompatible(oTitle, r.original_title || r.title)) continue;
           const valueHit = d.valueLabel !== "" && r.value_label !== "" && d.valueLabel.replace(/\s/g, "") === r.value_label.replace(/\s/g, "");
           const rt = titleTokens(r.original_title || r.title);
           const inter = [...candTokens].filter((x) => rt.has(x)).length;
@@ -1741,8 +1776,16 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     let prev =
       newsByKey.get(key) ??
       newsByVendorTitle.get(`${n.vendorId}|${nt}`) ??
-      (host ? newsByTitleHost.get(`${nt}|${host}`) : undefined) ??
-      newsById.get(mergeAliases[`news:${key}`] ?? mergeAliases[`vt:news:${n.vendorId}|${nt}`] ?? -1);
+      (host ? newsByTitleHost.get(`${nt}|${host}`) : undefined);
+    if (!prev) {
+      /* 别名认回须过产品门槛（同 deals）：拦截旧过度合并别名并删除 */
+      const aliasKeys = [`news:${key}`, `vt:news:${n.vendorId}|${nt}`];
+      const aliasPrev = newsById.get(mergeAliases[aliasKeys[0]] ?? mergeAliases[aliasKeys[1]] ?? -1);
+      if (aliasPrev) {
+        if (titlesProductCompatible(oTitle, aliasPrev.original_title || aliasPrev.title)) prev = aliasPrev;
+        else for (const k of aliasKeys) if (mergeAliases[k] === aliasPrev.id) { delete mergeAliases[k]; aliasDirty = true; }
+      }
+    }
     if (!prev) {
       /* 同来源兜底：同厂商同来源 URL/slug + 标题特征词重合 → 认回已有行（种子行优先） */
       const nsu = normSourceUrl(n.sourceUrl);
@@ -1756,6 +1799,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
         let best: ExistingNews | undefined;
         let bestScore = 0;
         for (const r of pool) {
+          if (!titlesProductCompatible(oTitle, r.original_title || r.title)) continue;
           const rt = titleTokens(r.original_title || r.title);
           const inter = [...candTokens].filter((x) => rt.has(x)).length;
           const union = new Set([...candTokens, ...rt]).size || 1;
@@ -1890,6 +1934,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
     }
   }
   if (stmts.length) await env.DB.batch(stmts);
+  if (aliasDirty) await setMeta(env, "merge_aliases", JSON.stringify(mergeAliases));
   if (pendingKeys.size) {
     const prevPending = new Set<string>(JSON.parse((await getMeta(env, "translation_pending")) ?? "[]") as string[]);
     for (const k of pendingKeys) prevPending.add(k);
@@ -2121,8 +2166,11 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
       const pa = productTokens(a.original_title || a.title);
       const pb = productTokens(b.original_title || b.title);
       if (!pa.size || !pb.size) return true;
-      if (pa.size !== pb.size) return false;
-      return [...pa].every((x) => pb.has(x));
+      if (pa.size === pb.size) return [...pa].every((x) => pb.has(x));
+      /* 碎片并入综合卡：小集 ⊂ 大集且大集至少多 2 个产品词（综合卡含多产品信号）才放行；
+         只多 1 个（如 GPT-5 vs GPT-5 Pro）仍视为不同产品，防子集误并 */
+      const [small, big] = pa.size < pb.size ? [pa, pb] : [pb, pa];
+      return big.size - small.size >= 2 && [...small].every((x) => big.has(x));
     };
     const sameEvent = (a: Row, b: Row): boolean => {
       if (!productCompatible(a, b)) return false;
@@ -2266,15 +2314,11 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
  * 福利条目过期由 expires_at/expired 标记在读取时呈现，不在此删行。
  */
 async function cleanupStaleRows(env: Env, _runStartedAt: number): Promise<void> {
-  const cutoff = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString().slice(0, 10);
-  await env.DB.prepare(
-    `DELETE FROM news_items WHERE origin='scan'
-     AND event_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND event_date < ?
-     AND id NOT IN (SELECT item_id FROM item_states WHERE item_type='news')
-     AND id NOT IN (SELECT item_id FROM favorites WHERE item_type='news')`,
-  )
-    .bind(cutoff)
-    .run();
+  /* 保留策略（数据层修复续）：扫描永不删除条目——旧 30 天清理会在扫描首次完整收尾时
+     批量删掉旧闻（2026-12-04 扫描 1 实测删 29 条），与「不丢条目」标准冲突。
+     展示侧由 radar 窗口（最新 300 + 策展豁免）与中文闸门界定，库内保留全部行；
+     同题取代只走合并（mergeDuplicateRows），不走删除。 */
+  void env;
 }
 
 /* ---------------- 扫描会话与调度（4 组链式） ---------------- */
