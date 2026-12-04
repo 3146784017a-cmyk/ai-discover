@@ -2246,8 +2246,12 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         if (table === "news_items" && dateDiff === 0 && productCompatible(a, b)) {
           const ltA = latinTokens(a.original_title || a.title);
           const ltB = latinTokens(b.original_title || b.title);
-          const sumJac = jaccard(hanBigrams(a.body || ""), hanBigrams(b.body || ""));
-          if (jaccard(ltA, ltB) >= 0.25 || sumJac >= 0.35) {
+          const bgA = hanBigrams(a.body || "");
+          const bgB = hanBigrams(b.body || "");
+          const sharedBg = [...bgA].filter((x) => bgB.has(x)).length;
+          /* 摘要双字词共享 ≥8：不同译法/节选的同一公告仍共享大量实词双字组合，
+             不同事件同日条目实测仅共享约 2 个通用组合 */
+          if (jaccard(ltA, ltB) >= 0.25 || jaccard(bgA, bgB) >= 0.35 || sharedBg >= 8) {
             guardedUnion(a, b);
             continue;
           }
