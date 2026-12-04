@@ -124,7 +124,7 @@ export function dedupeKey(vendorId: string, title: string): string {
 /* 产品词集（模块级，与合并内 productTokens 同口径）：别名认回与同源兜底的产品门槛。
    旧过度合并写入的别名（如 Hy Image → Hy4 存活卡）必须被产品门槛拦截，
    否则别名机制会把不同产品永久吸进同一张卡。 */
-const PRODUCT_CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class"]);
+const PRODUCT_CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class", "Release", "Releases", "Update", "Updates", "Launch", "Launches", "Unveiling", "Presenting", "Meet", "Welcome", "Inside", "Behind", "Building", "Making", "Bringing", "Officially", "Now"]);
 export function productTokensOf(t: string): Set<string> {
   const s = new Set<string>();
   (t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !PRODUCT_CAP_STOP.has(w)).forEach((w) => s.add(w.toLowerCase()));
@@ -142,6 +142,25 @@ export function productSetsCompatible(pa: Set<string>, pb: Set<string>): boolean
 }
 export function titlesProductCompatible(aTitle: string, bTitle: string): boolean {
   return productSetsCompatible(productTokensOf(aTitle), productTokensOf(bTitle));
+}
+/* 别名吸收判定：产品兼容是必要条件；同语言标题还须有包含关系或产品子集关系
+   （碎片→综合卡），否则是误并留下的别名（如同落地页不同优惠被 slug 误并后
+   写下的别名），不得吸收——候选应独立成卡，别名删除。双语对（中英各一版）
+   不受包含关系约束，照常吸收。 */
+export function aliasAbsorbOk(candTitle: string, prevTitle: string): boolean {
+  if (!titlesProductCompatible(candTitle, prevTitle)) return false;
+  const han = (t: string): boolean => (t.match(/[\u3400-\u9fff]/g) ?? []).length >= 2;
+  if (han(candTitle) === han(prevTitle)) {
+    const nc = normTitle(candTitle);
+    const np = normTitle(prevTitle);
+    if (nc && np && !np.includes(nc) && !nc.includes(np)) {
+      const pc = productTokensOf(candTitle);
+      const pp = productTokensOf(prevTitle);
+      const subset = pc.size > 0 && pp.size > 0 && ([...pc].every((x) => pp.has(x)) || [...pp].every((x) => pc.has(x)));
+      if (!subset) return false;
+    }
+  }
+  return true;
 }
 
 /** 翻译字段键哈希（与 repair 内 hashOf 同算法，translation_pending/done 共用） */
@@ -1624,7 +1643,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       const aliasKeys = [`deal:${key}`, `vt:deal:${d.vendorId}|${nt}`];
       const aliasPrev = dealById.get(mergeAliases[aliasKeys[0]] ?? mergeAliases[aliasKeys[1]] ?? -1);
       if (aliasPrev) {
-        if (titlesProductCompatible(oTitle, aliasPrev.original_title || aliasPrev.title)) prev = aliasPrev;
+        if (aliasAbsorbOk(oTitle, aliasPrev.original_title || aliasPrev.title)) prev = aliasPrev;
         else for (const k of aliasKeys) if (mergeAliases[k] === aliasPrev.id) { delete mergeAliases[k]; aliasDirty = true; }
       }
     }
@@ -1782,7 +1801,7 @@ export async function persistResults(env: Env, results: VendorResult[]): Promise
       const aliasKeys = [`news:${key}`, `vt:news:${n.vendorId}|${nt}`];
       const aliasPrev = newsById.get(mergeAliases[aliasKeys[0]] ?? mergeAliases[aliasKeys[1]] ?? -1);
       if (aliasPrev) {
-        if (titlesProductCompatible(oTitle, aliasPrev.original_title || aliasPrev.title)) prev = aliasPrev;
+        if (aliasAbsorbOk(oTitle, aliasPrev.original_title || aliasPrev.title)) prev = aliasPrev;
         else for (const k of aliasKeys) if (mergeAliases[k] === aliasPrev.id) { delete mergeAliases[k]; aliasDirty = true; }
       }
     }
@@ -2146,7 +2165,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     }
     const versionTokens = (t: string): Set<string> =>
       new Set((t.toLowerCase().match(/\d+\.\d+|k\d+(?:\.\d+)?|m\d+(?:\.\d+)?/g) ?? []));
-    const CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class"]);
+    const CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class", "Release", "Releases", "Update", "Updates", "Launch", "Launches", "Unveiling", "Presenting", "Meet", "Welcome", "Inside", "Behind", "Building", "Making", "Bringing", "Officially", "Now"]);
     const capTokens = (t: string): Set<string> =>
       new Set((t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !CAP_STOP.has(w)));
     /* 产品名精确门槛（数据层修复 C）：产品词集 = 大写专名 + 全大写缩略 + 型号词（hy4/k3.1/3d 等）。
@@ -2209,9 +2228,11 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         if (!hostA || hostA !== hostOfUrl(b.source_url)) continue;
         /* 强信号优先：去语言前缀后 URL slug 完全一致（如 /blog/perception-bench ↔
            /en/blog/perception-bench）即同一篇双语版，直接合并，不受日期窗口限制
-           （终验 #14：Salesforce 中英对因 3 天窗口被挡） */
+           （终验 #14：Salesforce 中英对因 3 天窗口被挡）。
+           仅限新闻：一篇一 slug。优惠落地页（如 aliyun.com/product/bailian）同页多条
+           不同优惠共用 slug，slug 全等不得合并优惠（2026-12-04 实测误并 34959） */
         const slugEarly = slugOfUrl(a.source_url);
-        if (slugEarly.length >= 8 && slugEarly === slugOfUrl(b.source_url)) {
+        if (table === "news_items" && slugEarly.length >= 8 && slugEarly === slugOfUrl(b.source_url)) {
           union(a.id, b.id);
           continue;
         }
@@ -2248,7 +2269,8 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
             }
           };
           const slugA = slugOf(a.source_url);
-          const slugEq = slugA !== "" && slugA === slugOf(b.source_url);
+          /* slug 全等捷径仅限新闻（同上：优惠落地页多条共用 slug） */
+          const slugEq = table === "news_items" && slugA !== "" && slugA === slugOf(b.source_url);
           if (!slugEq && !(jaccard(ta, tb) >= 0.5 && shared.length >= 4)) continue;
         } else {
           if (jaccard(ta, tb) < 0.6) continue;

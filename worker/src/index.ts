@@ -734,6 +734,39 @@ source_url: "https://www.marktechpost.com/category/technology/artificial-intelli
 source_name: "MarkTechPost",
 },
 {
+dedupe_key: "seed:tencent-hy-image-3-5",
+vendor_id: "tencent",
+title: "腾讯混元 Hy Image3.5 preview 发布：文生图/图生图，最高 2K",
+summary:
+"9月22日腾讯混元发布图像生成模型 Hy Image3.5 preview：支持文生图与图生图，最高输出 2K 分辨率，通过腾讯云 API 提供服务（约 $0.024/张）。与文本模型 Hy4 是不同产品线，面向图像创作场景。",
+level: "notable",
+event_date: "2026-09-22",
+source_url: "https://hunyuan.tencent.com/model/hy-image",
+source_name: "腾讯混元官方",
+},
+{
+dedupe_key: "seed:tencent-hy-asr-3-0",
+vendor_id: "tencent",
+title: "腾讯混元 Hy ASR 3.0 preview 发布：语音转文字模型",
+summary:
+"腾讯混元发布语音识别模型 Hy ASR 3.0 preview，专注语音转文字，与文本模型 Hy4、图像模型 Hy Image 分属不同产品线，面向会议记录、字幕与语音交互场景。",
+level: "normal",
+event_date: "2026-11-03",
+source_url: "https://hunyuan.tencent.com/model/hy-asr",
+source_name: "腾讯混元官方",
+},
+{
+dedupe_key: "seed:tencent-hy3d-3-6",
+vendor_id: "tencent",
+title: "腾讯混元 Hy3D 3.6 发布：生产级 3D 资产生成，最高 200 万面 8K 贴图",
+summary:
+"11月27日腾讯混元发布 Hy3D 3.6：原生 3D 生成模型，最高 200 万面、贴图最高 8K，带 PBR 材质与水密网格，输出可直接进生产流程的 3D 资产；已上腾讯云 Token Hub API（每次约 3–9 元，上线期间 8 折），普通用户每天可免费体验 5 次。",
+level: "notable",
+event_date: "2026-11-27",
+source_url: "https://hunyuan.tencent.com/model/hy3d",
+source_name: "腾讯混元官方",
+},
+{
 dedupe_key: "seed:anthropic-claude-opus-5-5",
 vendor_id: "anthropic",
 title: "Claude Opus 5.5 发布：Fable 5.1 级性能，运行成本比 Opus 5 低 40%",
