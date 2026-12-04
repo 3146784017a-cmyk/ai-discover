@@ -124,11 +124,13 @@ export function dedupeKey(vendorId: string, title: string): string {
 /* 产品词集（模块级，与合并内 productTokens 同口径）：别名认回与同源兜底的产品门槛。
    旧过度合并写入的别名（如 Hy Image → Hy4 存活卡）必须被产品门槛拦截，
    否则别名机制会把不同产品永久吸进同一张卡。 */
-const PRODUCT_CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class", "Release", "Releases", "Update", "Updates", "Launch", "Launches", "Unveiling", "Presenting", "Meet", "Welcome", "Inside", "Behind", "Building", "Making", "Bringing", "Officially", "Now"]);
+const PRODUCT_CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class", "Release", "Releases", "Update", "Updates", "Launch", "Launches", "Unveiling", "Presenting", "Meet", "Welcome", "Inside", "Behind", "Building", "Making", "Bringing", "Officially", "Now", "Opening", "Releasing", "Released", "Launching", "Announces", "Introduces"]);
+/* 全大写通用词不算产品信号（API/APP/GA 等出现在任意标题里，会破坏产品词集全等判定） */
+const PRODUCT_CAPS_GENERIC = new Set(["api", "apis", "app", "ga", "sdk", "ai"]);
 export function productTokensOf(t: string): Set<string> {
   const s = new Set<string>();
   (t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !PRODUCT_CAP_STOP.has(w)).forEach((w) => s.add(w.toLowerCase()));
-  (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => s.add(w.toLowerCase()));
+  (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => { const lw = w.toLowerCase(); if (!PRODUCT_CAPS_GENERIC.has(lw)) s.add(lw); });
   (t.toLowerCase().match(/\d+\.\d+|k\d+(?:\.\d+)?|m\d+(?:\.\d+)?/g) ?? []).forEach((w) => s.add(w));
   (t.toLowerCase().match(/\b[a-z]{1,4}\d+(?:\.\d+)?[a-z]?\b/g) ?? []).forEach((w) => s.add(w));
   (t.toLowerCase().match(/\b\d+[a-z]\b/g) ?? []).forEach((w) => s.add(w));
@@ -2165,7 +2167,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     }
     const versionTokens = (t: string): Set<string> =>
       new Set((t.toLowerCase().match(/\d+\.\d+|k\d+(?:\.\d+)?|m\d+(?:\.\d+)?/g) ?? []));
-    const CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class", "Release", "Releases", "Update", "Updates", "Launch", "Launches", "Unveiling", "Presenting", "Meet", "Welcome", "Inside", "Behind", "Building", "Making", "Bringing", "Officially", "Now"]);
+    const CAP_STOP = new Set(["The", "Today", "How", "Introducing", "Announcing", "New", "Our", "Your", "This", "With", "For", "And", "From", "Into", "Over", "After", "Before", "Class", "Release", "Releases", "Update", "Updates", "Launch", "Launches", "Unveiling", "Presenting", "Meet", "Welcome", "Inside", "Behind", "Building", "Making", "Bringing", "Officially", "Now", "Opening", "Releasing", "Released", "Launching", "Announces", "Introduces"]);
     const capTokens = (t: string): Set<string> =>
       new Set((t.match(/[A-Z][a-z]{2,}/g) ?? []).filter((w) => !CAP_STOP.has(w)));
     /* 产品名精确门槛（数据层修复 C）：产品词集 = 大写专名 + 全大写缩略 + 型号词（hy4/k3.1/3d 等）。
@@ -2175,7 +2177,7 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
     const productTokens = (t: string): Set<string> => {
       const s = new Set<string>();
       capTokens(t).forEach((w) => s.add(w.toLowerCase()));
-      (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => s.add(w.toLowerCase()));
+      (t.match(/\b[A-Z]{2,}[0-9]*\b/g) ?? []).forEach((w) => { const lw = w.toLowerCase(); if (!PRODUCT_CAPS_GENERIC.has(lw)) s.add(lw); });
       versionTokens(t).forEach((w) => s.add(w));
       (t.toLowerCase().match(/\b[a-z]{1,4}\d+(?:\.\d+)?[a-z]?\b/g) ?? []).forEach((w) => s.add(w));
       (t.toLowerCase().match(/\b\d+[a-z]\b/g) ?? []).forEach((w) => s.add(w));
@@ -2238,6 +2240,18 @@ export async function mergeDuplicateRows(env: Env): Promise<void> {
         }
         const dateDiff = Math.abs(dateOf(a) - dateOf(b));
         if (dateDiff > 21 * 24 * 3600 * 1000) continue;
+        /* 双语镜像强信号（新闻）：同域 + 同事件日 + 产品兼容 + 标题拉丁词重合或
+           中文摘要高度重合 → 同一篇更新日志的中英双版（如 DeepSeek /updates/ 与
+           /zh-cn/updates/ 同日条目，slug 同为 updates 无区分度，靠日期+产品+摘要判定） */
+        if (table === "news_items" && dateDiff === 0 && productCompatible(a, b)) {
+          const ltA = latinTokens(a.original_title || a.title);
+          const ltB = latinTokens(b.original_title || b.title);
+          const sumJac = jaccard(hanBigrams(a.body || ""), hanBigrams(b.body || ""));
+          if (jaccard(ltA, ltB) >= 0.25 || sumJac >= 0.35) {
+            guardedUnion(a, b);
+            continue;
+          }
+        }
         if (dateDiff > windowMs) {
           if (sameEvent(a, b)) guardedUnion(a, b);
           continue;
