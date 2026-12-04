@@ -1295,6 +1295,26 @@ img, svg { display: block; vertical-align: middle; }
 /* 已读并入操作行右端（空间版排布），不再独占一行拉高卡片 */
 .featured-actions .pill-read { margin-left: auto; }
 .featured-actions { flex-wrap: wrap; }
+/* 390px 窄屏：五胶囊强制单行（去领取/已领取/稍后/问AI/已读），
+   字号/内边距/间距收紧到单行放得下，来源链接已移入副标题行 */
+@media (max-width: 560px) {
+  .featured-actions { flex-wrap: nowrap; gap: 6px; }
+  .featured-actions .btn-base,
+  .featured-actions .btn-pill {
+    height: 38px;
+    min-height: 38px;
+    padding-left: 6px;
+    padding-right: 6px;
+    font-size: 12.5px;
+    flex: none;
+  }
+  .featured-actions .pill-read { margin-left: auto; }
+  /* 卡高收紧至空间版 420px 基准：art/内边距/底部间距各让几 px */
+  .featured-art { height: 56px; }
+  .featured-body { padding: 10px 18px 12px; }
+  .featured-bottom { padding-top: 8px; gap: 8px; }
+  .featured-valuerow { padding-top: 6px; }
+}
 .featured-bottom .pill-row { margin-top: 0; }
 .featured-actions .featured-source-link { justify-self: start; min-height: 24px; }
 .deal-actions .btn-base {
@@ -2092,8 +2112,8 @@ body.is-scrolling .level-sweep {
      在 iOS 上不肯缩到内容高以下，靠收缩兜不住；改长高后价值行永远完整
      落在卡内、距卡底有 body 的 14px 内边距，不贴边不被裁 */
   .featured-slide { height: auto; min-height: 420px; }
-  .featured-art { height: 72px; }
-  .featured-body { justify-content: space-between; padding: 12px 16px 14px; }
+  .featured-art { height: 64px; }
+  .featured-body { justify-content: space-between; padding: 10px 16px 12px; }
   .featured-title { height: auto; }
   .featured-sub { height: auto; min-height: 22px; }
   .featured-elig { height: auto; }

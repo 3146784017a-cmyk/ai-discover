@@ -41,7 +41,7 @@ const BATCH_MAX_CHARS = 6_000;
 /* 子请求预算（Workers 免费版单次调用 50 上限）：批量轮询是子请求大户，
    轮询间隔拉到 3s、总超时 21s，单次批量最多约 8 个子请求 */
 const BATCH_POLL_MS = 3_000;
-const BATCH_TIMEOUT_MS = 21_000;
+const BATCH_TIMEOUT_MS = 12_000;
 const SYNC_TIMEOUT_MS = 9_000;
 const SYNC_CONCURRENCY = 3;
 
@@ -252,19 +252,19 @@ function cnParse(s: string): number | null {
 }
 function normalizeCnUnits(s: string): string {
   /* 复合形式先合并：十一亿二千七百万 / 11亿2700万 → 1127000000 */
-  let out = s.replace(/([零〇一二两三四五六七八九十百千]+)\s*亿\s*([零〇一二两三四五六七八九十百千]+)\s*万/g, (m, a, b) => {
+  let out = s.replace(/([零〇一二两三四五六七八九十百千]+)\s*[亿億]\s*([零〇一二两三四五六七八九十百千]+)\s*[万萬]/g, (m, a, b) => {
     const va = cnParse(a);
     const vb = cnParse(b);
     return va == null || vb == null ? m : String(va * 1e8 + vb * 1e4);
   });
-  out = out.replace(/(\d+(?:\.\d+)?)\s*亿\s*(\d+(?:\.\d+)?)\s*万/g, (_, a, b) => String(Math.round(Number(a) * 1e8 + Number(b) * 1e4)));
-  out = out.replace(/(\d+(?:\.\d+)?)\s*亿/g, (_, n) => String(Math.round(Number(n) * 1e8)));
-  out = out.replace(/(\d+(?:\.\d+)?)\s*万/g, (_, n) => String(Math.round(Number(n) * 1e4)));
-  out = out.replace(/([零〇一二两三四五六七八九十百千]+)\s*亿/g, (m, cn) => {
+  out = out.replace(/(\d+(?:\.\d+)?)\s*[亿億]\s*(\d+(?:\.\d+)?)\s*[万萬]/g, (_, a, b) => String(Math.round(Number(a) * 1e8 + Number(b) * 1e4)));
+  out = out.replace(/(\d+(?:\.\d+)?)\s*[亿億]/g, (_, n) => String(Math.round(Number(n) * 1e8)));
+  out = out.replace(/(\d+(?:\.\d+)?)\s*[万萬]/g, (_, n) => String(Math.round(Number(n) * 1e4)));
+  out = out.replace(/([零〇一二两三四五六七八九十百千]+)\s*[亿億]/g, (m, cn) => {
     const v = cnParse(cn);
     return v == null ? m : String(v * 1e8);
   });
-  out = out.replace(/([零〇一二两三四五六七八九十百千]+)\s*万/g, (m, cn) => {
+  out = out.replace(/([零〇一二两三四五六七八九十百千]+)\s*[万萬]/g, (m, cn) => {
     const v = cnParse(cn);
     return v == null ? m : String(v * 1e4);
   });
@@ -309,6 +309,18 @@ function cnSpellings(num: string): string[] {
     out.add([...clean].map((c) => CN_DIGITS[Number(c)]).join("")); /* 逐字读法：二零二六 */
     if (clean.length <= 4) out.add(cnValueForm(Number(clean))); /* 数值读法：七十二 */
     if (clean.length === 2 && clean[0] === "2") out.add(`两${CN_DIGITS[Number(clean[1])]}`);
+    /* 万/亿量级读法：50000→5万/五万、200000000→2亿/两亿（机翻高频写法） */
+    const v = Number(clean);
+    if (v >= 10000 && v % 10000 === 0) {
+      const w = v / 10000;
+      out.add(`${w}万`);
+      if (w <= 9999) out.add(`${cnValueForm(w)}万`);
+    }
+    if (v >= 100000000 && v % 100000000 === 0) {
+      const y = v / 100000000;
+      out.add(`${y}亿`);
+      if (y <= 9999) out.add(`${cnValueForm(y)}亿`);
+    }
   } else if (/^\d+\.\d+$/.test(clean)) {
     const [i, f] = clean.split(".");
     out.add(`${cnValueForm(Number(i))}点${[...f].map((c) => CN_DIGITS[Number(c)]).join("")}`);
@@ -342,9 +354,29 @@ function validateTranslation(source: string, translated: string, terms: string[]
      关键数字（金额/百分比/小数/四位年份）丢失必判失败；单个普通整数被机翻
      语义化（如 72 小时→三天、NVL72 型号尾数）放行，避免整字段陪葬 */
   const outNums = new Set(numberTokens(out));
-  const missing = [...new Set(numberTokens(source))].filter((n) => !outNums.has(n));
+  /* 数字等价：英文量级缩写（8B/1.5M/300K、billion/million）与中文万/亿互译后数值等价，
+     不算丢失（如 8B→80亿、50,000→5万）；裸中文数词（八/十二）同样等价 */
+  const scaledEquiv = (text: string): Set<string> => {
+    const s = new Set<string>();
+    for (const m of text.matchAll(/(\d+(?:\.\d+)?)\s*(billion|million|thousand|[BMK])\b/gi)) {
+      const mult = /b/i.test(m[2]) ? 1e9 : /m/i.test(m[2]) ? 1e6 : 1e3;
+      s.add(String(Math.round(Number(m[1]) * mult)));
+    }
+    return s;
+  };
+  const srcScaled = scaledEquiv(source);
+  const outScaled = scaledEquiv(out);
+  const numPresent = (n: string): boolean =>
+    outNums.has(n) ||
+    outScaled.has(n) ||
+    [...srcScaled].some((v) => outNums.has(v) && numberTokens(source).includes(n) && Math.abs(Number(v) - Number(n) * (v.length - n.length >= 3 ? 10 ** (v.length - n.length) : 1)) < 1) ||
+    cnSpellings(n).some((sp) => sp.length >= 1 && out.includes(sp));
+  const missing = [...new Set(numberTokens(source))].filter((n) => !numPresent(n));
   const isCritical = (n: string): boolean => {
-    if (n.includes(".") || source.includes(`$${n}`) || source.includes(`${n}%`) || source.includes(`${n} %`)) return true;
+    if (source.includes(`$${n}`) || source.includes(`${n}%`) || source.includes(`${n} %`)) return true;
+    /* 小数多为版本号（5.5/K3.1）：型号尾数被机翻语义化不算关键丢失；
+       金额小数（$0.60/百万）由上面的 $ 规则兜住 */
+    if (n.includes(".")) return false;
     if (n.length >= 4) {
       /* 中文日期里的年份被机翻省略但月日保留时放行（如 2026年11月12日→11月12日） */
       if (/^20\d\d$/.test(n) && source.includes(`${n}年`) && out.includes("月") && out.includes("日")) return false;
@@ -354,7 +386,7 @@ function validateTranslation(source: string, translated: string, terms: string[]
   };
   const critMissing = missing.filter(isCritical);
   if (critMissing.length) return `number-lost:${critMissing[0]}`;
-  if (missing.length > 1) return `number-lost:${missing[0]}`;
+  if (missing.length > 2) return `number-lost:${missing[0]}`;
   /* 受保护专有名词必须仍在（大小写不敏感）；国家/地区缩略词允许中文等价译名 */
   const TERM_EQUIV: Record<string, string[]> = { UK: ["英国"], US: ["美国"], USA: ["美国"], EU: ["欧盟"], AI: ["人工智能"], MICROSOFT: ["微软"], GOOGLE: ["谷歌"] };
   const lower = out.toLowerCase();
@@ -475,8 +507,23 @@ async function runLibre(text: string): Promise<string | null> {
   return null;
 }
 
+/* 兜底通道熔断（单次 translateTexts 调用内）：Libre 实例 523/超时后本轮不再重试，
+   兜底总失败 ≥3 次整轮停用——防子请求预算被兜底链烧穿导致整组扫描中断 */
+const fallbackState = { fails: 0, libreDead: false, mmDead: false };
 async function runFallback(text: string): Promise<string | null> {
-  return (await runMyMemory(text)) ?? (await runLibre(text));
+  if (fallbackState.fails >= 3) return null;
+  if (!fallbackState.mmDead) {
+    const mm = await runMyMemory(text);
+    if (mm) return mm;
+    fallbackState.fails++;
+    if (lastFallbackError.startsWith("mm-http-5") || lastFallbackError.startsWith("mm-throw")) fallbackState.mmDead = true;
+  }
+  if (fallbackState.fails >= 3 || fallbackState.libreDead) return null;
+  const libre = await runLibre(text);
+  if (libre) return libre;
+  fallbackState.fails++;
+  fallbackState.libreDead = true;
+  return null;
 }
 
 interface BatchItem {
@@ -564,7 +611,7 @@ async function translateOne(
   /* 第三级：分段翻译（整段校验失败时启用：长文本尾部常被机翻截断，
      导致尾部数字/专有名词丢失或英文残留；分段后逐段更易保全） */
   const segments = item.source.split(/(?<=[.:;!?])\s+/).filter((s) => s.trim().length > 1);
-  if (segments.length > 1 && lastReason) {
+  if (segments.length > 1 && segments.length <= 6 && lastReason) {
     const parts: string[] = [];
     let segOk = true;
     for (const seg of segments) {
@@ -608,6 +655,9 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
   });
   if (!items.length) return { texts: results, translated: 0, failed: 0, method: "no-op", debug: [] };
   if (!env.AI) return { texts: results, translated: 0, failed: items.length, method: "no-ai-binding", debug: [] };
+  fallbackState.fails = 0;
+  fallbackState.libreDead = false;
+  fallbackState.mmDead = false;
 
   const ai = env.AI;
   let method = "workers-ai-m2m100-batch";
@@ -656,13 +706,17 @@ export async function translateTexts(env: TranslateEnv, texts: string[]): Promis
     pending.push(item);
   }
 
-  /* 批量未覆盖/校验不过的条目走同步逐条（限并发） */
+  /* 批量未覆盖/校验不过的条目走同步逐条（限并发 + 总量上限）：
+     同步逐条是子请求大户，单次调用最多处理 12 条，其余直接计失败由调用方记 pending，
+     repair 在独立 invocation 里分批回填——防整组扫描被翻译拖死 */
   if (pending.length) {
     if (method === "workers-ai-m2m100-batch") method = "workers-ai-m2m100-batch+sync-fallback";
+    const syncCap = pending.slice(0, 12);
+    failed += pending.length - syncCap.length;
     let cursor = 0;
-    const workers = Array.from({ length: Math.min(SYNC_CONCURRENCY, pending.length) }, async () => {
-      while (cursor < pending.length) {
-        const item = pending[cursor++];
+    const workers = Array.from({ length: Math.min(SYNC_CONCURRENCY, syncCap.length) }, async () => {
+      while (cursor < syncCap.length) {
+        const item = syncCap[cursor++];
         const out = await translateOne(ai, item, debug);
         if (out) {
           results[item.idx] = out;

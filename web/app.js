@@ -1497,13 +1497,13 @@ function featuredCardHtml(deal) {
         <span class="truncate">${esc(dealVendorLabel(deal))} · ${esc(KIND_LABEL[deal.kind] ?? deal.kind)}</span>
         ${deal.featured_reason ? `<span class="glass-chip shrink-0" style="color:${dk ? "#ffffff" : esc(theme.accent)};background:${dk ? "rgba(255,255,255,0.16)" : "rgba(255,255,255,0.55)"};font-size:11.5px">${esc(deal.featured_reason)}</span>` : ""}
         ${deal.favorite ? favBadge() : ""}
+        ${deal.source_url ? `<a class="featured-source-link" style="color:${dk ? "#8ab8ff" : "var(--link)"};margin-left:auto" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">来源 →</a>` : ""}
       </div>
       <p class="featured-desc" style="color:${txBody}">${esc(deal.description)}</p>
       ${deal.eligibility ? `<p class="featured-elig" style="color:${txSub}">领取条件：${esc(deal.eligibility)}</p>` : `<p class="featured-elig" aria-hidden="true">&nbsp;</p>`}
       <div class="featured-bottom">
         <div class="pill-row featured-actions">
           ${fBtns.join("")}
-          ${deal.source_url ? `<a class="featured-source-link" style="color:${dk ? "#8ab8ff" : "var(--link)"}" href="${esc(deal.source_url)}" target="_blank" rel="noreferrer">来源 →</a>` : ""}
           ${fReadBtn}
         </div>
         <div class="featured-valuerow">

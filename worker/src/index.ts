@@ -842,6 +842,26 @@ verified_at=MAX(reset_rules.verified_at, excluded.verified_at)`,
 ).bind(r.key, r.vendor_id, r.service, r.plan, r.rule_text, r.cycle, r.tz, r.check_url, r.source_url, r.source_name, VERIFIED_SEED_MS),
 );
 }
+/* 墓碑复活：种子行被合并删除后若无同来源存活行承接内容（如合并 donor 冲坏后又被删），
+   解除墓碑重插种子行，保证 Opus 5.5/MiniMax 类条目不永久丢失 */
+const { results: liveNewsUrls } = await env.DB.prepare("SELECT source_url FROM news_items").all<{ source_url: string }>().catch(() => ({ results: [] as { source_url: string }[] }));
+const normUrlKey = (u: string): string => {
+try {
+const p = new URL(u);
+return p.hostname.toLowerCase().replace(/^www\./, "") + p.pathname.replace(/\/+$/, "");
+} catch { return ""; }
+};
+const liveUrlSet = new Set(liveNewsUrls.map((r) => normUrlKey(r.source_url ?? "")));
+let tombstonesChanged = false;
+for (const n of SEED_NEWS) {
+if (tombstones.has(n.dedupe_key) && !liveUrlSet.has(normUrlKey(n.source_url))) {
+tombstones.delete(n.dedupe_key);
+tombstonesChanged = true;
+}
+}
+if (tombstonesChanged) {
+stmts.push(env.DB.prepare("INSERT INTO meta (key, value) VALUES ('seed_tombstones', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(JSON.stringify([...tombstones])));
+}
 for (const n of SEED_NEWS) {
 if (tombstones.has(n.dedupe_key)) continue;
 stmts.push(
@@ -858,6 +878,23 @@ env.DB.prepare(
 );
 }
 await env.DB.batch(stmts);
+/* 受损种子行恢复：展示标题/摘要被英文覆盖（需翻译判定为真）时恢复策展中文 */
+for (const n of SEED_NEWS) {
+if (tombstones.has(n.dedupe_key)) continue;
+const row = await env.DB.prepare("SELECT title, summary FROM news_items WHERE dedupe_key=?").bind(n.dedupe_key).first<{ title: string; summary: string }>().catch(() => null);
+if (row && (needsTranslation(row.title) || needsTranslation(row.summary))) {
+await env.DB.prepare("UPDATE news_items SET title=?, summary=?, original_title=?, original_summary=? WHERE dedupe_key=?")
+.bind(n.title, n.summary, n.title, n.summary, n.dedupe_key).run().catch(() => null);
+}
+}
+for (const d of [...SEED_DEALS, ...IMPORTED_DEALS]) {
+if (tombstones.has(d.dedupe_key)) continue;
+const row = await env.DB.prepare("SELECT title, description FROM deals WHERE dedupe_key=?").bind(d.dedupe_key).first<{ title: string; description: string }>().catch(() => null);
+if (row && (needsTranslation(row.title) || needsTranslation(row.description))) {
+await env.DB.prepare("UPDATE deals SET title=?, description=?, eligibility=?, value_label=?, original_title=?, original_description=?, original_eligibility=? WHERE dedupe_key=?")
+.bind(d.title, d.description, d.eligibility, d.value_label, d.title, d.description, d.eligibility, d.dedupe_key).run().catch(() => null);
+}
+}
 }
 
 const INDEX_SQL = `
@@ -1122,8 +1159,9 @@ read_at: st === "read"? at: null,
 };
 })
 .filter((d) => d.state!== "cleared");
-/* 中文可见性闸门（第三阶段）：展示字段仍英文主导的条目暂缓上架，repair 译完自动可见 */
-deals.splice(0, deals.length, ...deals.filter((d) => !needsTranslation(d.title) && !needsTranslation(d.description) && !needsTranslation(d.eligibility) && !needsTranslation(d.value_label)));
+/* 中文可见性闸门（第三阶段）：标题/正文仍英文主导的条目暂缓上架，repair 译完自动可见；
+   价值标签多为金额/专名短语，不参与整卡门控（防英文标签把中文卡整张隐藏） */
+deals.splice(0, deals.length, ...deals.filter((d) => !needsTranslation(d.title) && !needsTranslation(d.description) && !needsTranslation(d.eligibility)));
 
 const subscribedVendors = new Set(
 keptResets.filter((r) => subscribed.includes(r.key as string)).map((r) => r.vendor_id as string),
